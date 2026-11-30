@@ -59,15 +59,19 @@ AI 沿代码整理功能、流程、限制和问答；`code2kb` 检查证据记�
 
 ## 插件安装
 
-可直接安装的是 [v2.4.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.4.1)；下表固定演示这个已发行版本。验证 2.5.1 源码改动，请按完整提交核对，不能只看工程版号。三种宿主选一种即可：
+可直接按版本安装的是 [v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1)。下表固定使用该正式版本；裸包名与 GitHub 的 Latest 指针可能还在旧版。三种宿主选一种即可：
 
-| 宿主 | 安装 2.4.1 |
+| 宿主 | 安装 2.5.1 |
 | --- | --- |
-| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.4.1`。裸包名跟随 npm 的 `latest`，不一定是这个版本。 |
+| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.5.1`。裸包名跟随 npm 的 `latest`，不一定是这个版本。 |
 | Claude Code | 从上方 Release 下载 Claude ZIP，解压到空目录，用 `claude --plugin-dir <解压目录>` 启动。 |
-| Codex | 按下方快速开始检出 v2.4.1，在仓库根目录运行 `codex plugin marketplace add .` 和 `codex plugin add code2kb@code2kb`。不用下载 Codex ZIP。 |
+| Codex | 按下方快速开始检出 v2.5.1，在仓库根目录运行 `codex plugin marketplace add .` 和 `codex plugin add code2kb@code2kb`。不用下载 Codex ZIP。 |
 
-新开会话，让 Agent 用 Code2KB 盘点一个小模块。插件内置 Skill 和 CLI，运行需要 Git 和 Python 3.9+。要试用 2.5.1，请使用[指定提交的安装与核对流程](docs/plugin-installation.md)，不要用已发行的包代替。
+新开会话，让 Agent 用 Code2KB 盘点一个小模块。插件内置 Skill 和 CLI，运行需要 Git 和 Python 3.9+。未发行的源码改动请使用[指定提交的安装与核对流程](docs/plugin-installation.md)，不要用已发行的包代替。
+
+DSH Web 可使用 `dsh plugin --profile web add code2kb-dsh@2.5.1`。2.5.1 声明的最低 DSH 版本为 0.2.2-rc.1。
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
 <br>
 
@@ -80,7 +84,7 @@ AI 沿代码整理功能、流程、限制和问答；`code2kb` 检查证据记�
 建议使用独立虚拟环境。曾安装旧包的用户，在原环境先执行 `python3 -m pip uninstall code2kb-spec`，避免两个包共用同一命令。
 
 ```bash
-git clone --branch v2.4.1 --depth 1 https://github.com/Ethereal-Space-one/code2kb-agent-toolkit.git
+git clone --branch v2.5.1 --depth 1 https://github.com/Ethereal-Space-one/code2kb-agent-toolkit.git
 cd code2kb-agent-toolkit
 python3 -m venv .venv
 . .venv/bin/activate
@@ -269,3 +273,4 @@ code2kb analyze-candidates --project-root /path/to/knowledge-project \
 [反馈问题](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/issues) · [参与贡献](CONTRIBUTING.md) · [Apache License 2.0](LICENSE)
 
 维护中版本提供[证据盲测、变更复核工单与发布回执](docs/evidence-review-receipt.md)，正式包的可用功能以其标签为准。
+
