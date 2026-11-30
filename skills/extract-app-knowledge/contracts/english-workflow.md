@@ -29,3 +29,5 @@ Use the [release contract](release.md). For policy review or independent verific
 ## Optional batch review
 
 For a multi-module handoff, follow the [batch procedure](../references/长任务续跑.md#可选批次方式) and its input-validity rules. For optional retrieval readiness, use the [release and retrieval procedure](../references/发布与维护.md#交稿预检与批次收口).
+
+For high-impact multi-stage calculations only, independently inventory each output-changing write, branch and exit at the pinned source before registering the author’s coverage. Freeze distinguishing inputs, then compare blind candidate readbacks or actual worked examples. [Source-first comparison](../references/源码盲盘点.md) is optional; it is not a general proof of completeness.

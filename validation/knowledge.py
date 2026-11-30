@@ -28,7 +28,7 @@ try:
     from .governance import Governance, json_text, atomic_write, digest, scan_business_terms
     from . import retrieval_build, retrieval_evaluate, retrieval_audit, retrieval_profile, retrieval_query, relation_release, relation_model, relation_upgrade, relation_upgrade_project, fact_render, run_state, workflow, host_adapter, protocol, protocol_migration, upgrade_plan, review_queue
     from .retrieval_model import json_bytes as retrieval_json_bytes, markdown_destination, strict_json as retrieval_json
-    from . import verifier, content_language, identity, ui_model, retrieval_replay_card
+    from . import verifier, content_language, identity, ui_model, retrieval_replay_card, source_rule_audit
 except ImportError:  # 兼容直接执行 validation/knowledge.py
     from business_urls import contains_source_repository_url
     from adapters.ts_java import scan as scan_candidates
@@ -38,7 +38,7 @@ except ImportError:  # 兼容直接执行 validation/knowledge.py
     from governance import Governance, json_text, atomic_write, digest, scan_business_terms
     import retrieval_build, retrieval_evaluate, retrieval_audit, retrieval_profile, retrieval_query, relation_release, relation_model, relation_upgrade, relation_upgrade_project, fact_render, run_state, workflow, host_adapter, protocol, protocol_migration, upgrade_plan, review_queue
     from retrieval_model import json_bytes as retrieval_json_bytes, markdown_destination, strict_json as retrieval_json
-    import verifier, content_language, identity, ui_model, retrieval_replay_card
+    import verifier, content_language, identity, ui_model, retrieval_replay_card, source_rule_audit
 
 
 _VERSION_FILE = Path(__file__).resolve().parents[1] / "VERSION"
@@ -58,7 +58,7 @@ ACTIONS = (
     "relation-audit", "analyze-candidates", "evidence-snapshot", "render-facts", "render-ui-facts", "preview-upgrade",
     "relation-report", "recover", "run-create", "run-status", "run-next", "run-begin", "run-complete",
     "run-resume", "run-cancel", "run-execute", "host-next", "migrate-protocol",
-    "evidence-pack", "verifier-calibrate",
+    "evidence-pack", "verifier-calibrate", "rule-audit",
 )
 TYPES = {
     "模块概览.md": "overview",
@@ -1282,6 +1282,11 @@ def _main() -> int:
             mode.add_argument("--dry-run", action="store_true")
             mode.add_argument("--apply", action="store_true")
             sub.add_argument("--plan-sha256", help="正式执行时填写预演返回的摘要")
+        if action == "rule-audit":
+            sub.add_argument("--module-id", required=True)
+            sub.add_argument("--inventory", type=Path, required=True, help="独立复核者先读固定源码制作的规则与对照输入")
+            sub.add_argument("--readback", type=Path, help="只看候选正文的回推或算例定位")
+            sub.add_argument("--expect-inventory-sha256", help="此前冻结并独立保管的盘点摘要")
         if action == "evidence-snapshot":
             sub.add_argument("--anchor", required=True)
         if action in {"render-facts", "render-ui-facts"}:
@@ -1402,6 +1407,41 @@ def _main() -> int:
             return 0
         if args.action == "run-cancel":
             print(json_text(workflow.cancel(project, args.run_id)))
+            return 0
+        if args.action == "rule-audit":
+            if bool(args.readback) != bool(args.expect_inventory_sha256):
+                raise KnowledgeError("对账时须同时提供 --readback 与此前冻结的 --expect-inventory-sha256")
+            source, config = read_config(project, require_knowledge_source=bool(args.readback))
+            inventory = retrieval_json(args.inventory)
+            result = source_rule_audit.freeze(inventory, args.module_id, config["repositories"])
+            if args.readback:
+                docs, _ = read_documents(source, module_id=args.module_id)
+                spec = next((doc for doc in docs if doc.doc_type == "spec"), None)
+                if spec is None:
+                    raise KnowledgeError("模块缺少结构化规格")
+                sources = document_revisions(spec, config)
+                if any(source_rule_audit.parse_anchor(a)[0] not in sources for r in inventory["rules"] for a in r["anchors"]):
+                    raise KnowledgeError("盘点源码未列入规格的固定提交")
+                fact_rows = table_rows(spec.body, "## 入口与调用链", "| fact_id | 单一结论与条件 | 证据等级 | 固定提交锚点 | 影响的知识文件 |")
+                evidence = {}
+                for fact, _, level, anchors, affected in fact_rows:
+                    if level not in {"CODE_VERIFIED", "RUN_VERIFIED"}:
+                        continue
+                    if fact in evidence:
+                        raise KnowledgeError(f"重复的源码事实：{fact}")
+                    evidence[fact] = {"files": {p.strip().strip("`") for p in re.split(r"[,，、]", affected)},
+                                      "anchors": [source_rule_audit.parse_anchor(a.strip()) for a in anchors.split(",")
+                                                  if ANCHOR.fullmatch(a.strip())]}
+                texts = {doc.relative.relative_to(spec.relative.parent).as_posix(): doc for doc in docs
+                         if doc.doc_type in BUSINESS | ENGINEERING and doc.module_id == args.module_id
+                         and doc.meta["applicability"] == "current"}
+                readback = retrieval_json(args.readback)
+                result = source_rule_audit.reconcile(inventory, result, args.expect_inventory_sha256,
+                                                     readback, texts, evidence)
+                for name in {item["file"] for item in readback["answers"]}:
+                    if texts[name].doc_type in ENGINEERING and document_revisions(texts[name], config) != sources:
+                        raise KnowledgeError(f"{name}: 候选研发正文与规格的固定提交不一致")
+            print(json_text(result))
             return 0
         if args.action == "evidence-snapshot":
             _, snapshot_config = read_config(project, require_knowledge_source=False)
