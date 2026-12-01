@@ -161,7 +161,13 @@ class ReleasePromotionTest(unittest.TestCase):
                     expression = expression.replace("${{ " + name + " }}", value)
                 self.assertNotIn("${{", expression, "new consumer input must be modeled")
                 step_env[key] = expression
-            result = subprocess.run([shutil.which("bash"), "-eu", "-o", "pipefail", "-c", step["run"]],
+            script = step["run"]
+            if step.get("id") == "npm_write":
+                # Unchanged production stdin, deterministic time, no test hooks in the release job.
+                step_env["CLOCK_RUNNER"] = str(ADAPTER.with_name("virtual_clock.py"))
+                script = ('python3() { [[ "$#" == 2 && "$1" == "-I" && "$2" == "-" ]] || return 64; '
+                          'command python3 -I "$CLOCK_RUNNER"; }\n' + script)
+            result = subprocess.run([shutil.which("bash"), "-eu", "-o", "pipefail", "-c", script],
                                     env=step_env, cwd=runner, capture_output=True, text=True, timeout=30)
             if result.returncode:
                 return result
@@ -266,13 +272,45 @@ class ReleasePromotionTest(unittest.TestCase):
         self.assertNotEqual(self.consume("npm").returncode, 0)
         self.assertFalse(self.events("npm-write"))
 
+    def test_delayed_registry_views_after_single_successful_publish(self):
+        # One consumer installation sees metadata, then the archive, then the tag.
+        self.state.update(metadata_after=30, archive_after=60, channel_after=225)
+        self.save_state()
+        result = self.consume("npm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("metadata not visible", result.stdout)
+        self.assertIn("registry GET status 404", result.stdout)
+        self.assertIn("release tag not visible", result.stdout)
+        self.assertIn("exit 0", result.stdout)
+        self.assertGreaterEqual(float((self.service / "clock").read_text()), 225)
+        self.assertEqual(len(self.events("npm-write")), 1)
+        result = self.consume("github")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unconfirmed_registry_after_publish_never_retries_write(self):
         self.state.update({"npm_response_lost": True, "post_write_read_fails": True})
         self.save_state()
         result = self.consume("npm")
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unconfirmed npm result after 240s (publish exit 1)", result.stderr)
+        self.assertEqual(float((self.service / "clock").read_text()), 240)
         self.assertEqual(len(self.events("npm-write")), 1)
         self.assertFalse(self.events("github-write"))
+
+    def test_digest_conflict_and_latest_drift_after_write_stop_immediately(self):
+        tarball = self.manifest["artifacts"]["dsh"]["filename"]
+        for fault in ("wrong_bytes", "moved_latest", "wrong_commit", "wrong_channel", "forbidden", "size_error"):
+            with self.subTest(fault=fault):
+                self.state["post_write_fault"] = fault
+                self.save_state()
+                result = self.consume("npm")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Unconfirmed npm result", result.stderr)
+                self.assertFalse((self.service / "clock").exists())
+                self.assertEqual(len(self.events("npm-write")), 1)
+                self.assertFalse(self.events("github-write"))
+                (self.service / "registry" / tarball).unlink()
+                (self.service / "events.jsonl").unlink()
 
     def test_externally_moved_tag_and_disarmed_ref_block_both_writers(self):
         for role in ("npm", "github"):

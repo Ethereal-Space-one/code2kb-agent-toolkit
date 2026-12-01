@@ -123,7 +123,7 @@ jobs:
     if: *armed_release
     needs: [package, github-preflight]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: npm-release
     permissions:
       id-token: write
@@ -215,14 +215,23 @@ jobs:
           tar_url = f"{origin}/{name}/-/{name}-{v}.tgz"
           class UncertainRead(RuntimeError):
               pass
+          deadline = None  # Preflight reads are individually bounded; the post-write reads share one budget.
           def get(url, may_miss=False, limit=2000000):
+              timeout = 30 if deadline is None else min(30, deadline - time.monotonic())
+              if timeout < 0.001:  # curl interprets a zero timeout as unlimited.
+                  raise UncertainRead("confirmation window elapsed")
               with tempfile.NamedTemporaryFile() as f:
-                  status = subprocess.check_output(["curl","--disable","--silent","--show-error","--proto","=https",
-                      "--connect-timeout","8","--max-time","30","--max-filesize",str(limit),
-                      "--output",f.name,"--write-out","%{http_code}",url], text=True)
+                  try:
+                      status = subprocess.check_output(["curl","--disable","--silent","--show-error","--proto","=https",
+                          "--connect-timeout","8","--max-time",f"{timeout:.3f}","--max-filesize",str(limit),
+                          "--output",f.name,"--write-out","%{http_code}",url], text=True)
+                  except subprocess.CalledProcessError as error:
+                      if error.returncode not in (5,6,7,16,18,28,52,55,56,92):
+                          raise  # e.g. certificate or size failure: not evidence of propagation delay
+                      raise UncertainRead(f"registry connection failed (curl {error.returncode})") from error
                   if status == "404" and may_miss:
                       return None
-                  if status in ("404","429","500","502","503","504"):
+                  if status in ("404","408","429","500","502","503","504"):
                       raise UncertainRead("registry GET status "+status)
                   assert status == "200", f"registry GET status {status}: do not infer absence"
                   data = Path(f.name).read_bytes()
@@ -262,20 +271,31 @@ jobs:
                                    "--registry="+origin,"--tag="+dist_tag], check=False, timeout=180).returncode
               except subprocess.TimeoutExpired:
                   rc = "timeout"
-              for i in range(4):
+              # npm can acknowledge the write before its metadata, tarball and tag are all readable.
+              budget, delay = 240, 2
+              deadline = time.monotonic() + budget
+              while time.monotonic() < deadline:
                   try:
                       present = published()
                       now, bound = tags()
                       assert now == latest, "latest changed during publication; stop"
+                      if time.monotonic() >= deadline:
+                          raise UncertainRead("confirmation window elapsed")
                       if present and bound == v:
                           print(f"Verified registry bytes and release tag after one publish (exit {rc}).")
                           break
-                  except (UncertainRead, subprocess.CalledProcessError) as transient:
-                      print(f"GET-only reconciliation pending: {transient}", flush=True)
-                  if i != 3:
-                      time.sleep(2**i)
+                      pending = "version metadata not visible" if not present else "release tag not visible"
+                  except UncertainRead as transient:
+                      pending = str(transient)
+                  remaining = max(0, deadline - time.monotonic())
+                  print(f"GET-only: {pending}; {remaining:.0f}s left.", flush=True)
+                  # Reserve one last GET window instead of sleeping away the end of the budget.
+                  next_wait = remaining - 10 if remaining > 10 else remaining
+                  time.sleep(min(delay, next_wait))
+                  delay = min(30, 2 * delay)
               else:
-                  raise SystemExit("Unconfirmed npm result. Stop; reconcile manually without retrying publication.")
+                  raise SystemExit(f"Unconfirmed npm result after {budget}s (publish exit {rc}). "
+                                   "Stop; reconcile manually without retrying publication.")
           PUBLISH
 
   github-release:
