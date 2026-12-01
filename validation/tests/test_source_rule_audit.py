@@ -135,6 +135,58 @@ class RuleAuditTests(unittest.TestCase):
         self.assertIn("estimate using upper 10: 6.4.", self.file.read_text())
         self.run_audit(True,"estimate-reading: candidate/readback differs")
 
+    def test_two_different_inputs_with_the_same_answer_are_not_one_case(self):
+        answers = {a["id"]: a for a in self.card["answers"]}
+        rules = {r["id"]: r for r in self.inv["rules"]}
+        # The positive-reduction upper bound and untouched estimate both happen to be 8.
+        self.assertEqual(rules["keep"]["expected"], rules["upper"]["expected"])
+        self.file.write_text(self.file.read_text().replace("estimate with nonpositive reduction: 8.", ""))
+        correct = answers["keep"]["line_template"]
+        answers["keep"]["line_template"] = answers["upper"]["line_template"]
+        self.run_audit(True, "multiple rules reuse one result")
+
+        # Freeze the case when it matters: even a previously unused line with
+        # the right number cannot stand in for the missing input.
+        rules["keep"]["example_template"] = correct
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.file.write_text(self.file.read_text()+"another value: 8.\n")
+        answers["keep"]["line_template"] = "another value: {answer}."
+        self.run_audit(True, "differs from the source-frozen case")
+        del answers["keep"]["line_template"]
+        self.run_audit(True, "missing or ambiguous")
+        self.file.write_text(self.file.read_text()+"estimate with nonpositive reduction: 8.\n")
+        self.assertEqual(self.run_audit(True)["source_bound_examples"], 1)
+
+    def test_same_table_row_is_ok_shared_result_must_be_predeclared(self):
+        answers = {a["id"]: a for a in self.card["answers"]}
+        rules = {r["id"]: r for r in self.inv["rules"]}
+        self.file.write_text(self.file.read_text()+"| reduced upper / untouched estimate | 8 | 8 |\n")
+        answers["upper"]["line_template"] = "| reduced upper / untouched estimate | {answer} | 8 |"
+        answers["keep"]["line_template"] = "| reduced upper / untouched estimate | 8 | {answer} |"
+        self.assertEqual(self.run_audit(True)["status"], "compared")
+        # One final fee can distinguish both per-item rounding and whether both
+        # items are counted. A source reviewer can deliberately approve the same case.
+        rules["fee"]["example_template"] = answers["fee"]["line_template"]
+        self.inv["rules"].append(dict(rules["fee"], id="fee-total", field="total",
+                                      rule="sum all rounded items", question="Final charge including both rounded items?"))
+        self.card["answers"].append(dict(answers["fee"], id="fee-total"))
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.assertEqual(self.run_audit(True)["source_bound_examples"], 2)
+        with self.subTest("changing a shared exemplar after freezing is detected"):
+            rules["fee"]["example_template"] = "other fees: {answer}."
+            self.run_audit(True, "inventory or configured commit changed")
+
+    def test_pinned_numeric_slot_cannot_crop_an_incorrect_literal(self):
+        rule = next(r for r in self.inv["rules"] if r["id"] == "estimate")
+        answer = next(a for a in self.card["answers"] if a["id"] == "estimate")
+        rule["example_template"] = answer["line_template"]
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.file.write_text(self.file.read_text().replace("upper 10: 6.4.", "upper 10: 16.4."))
+        answer["line_template"] = answer["line_template"].replace("{answer}", "1{answer}")
+        self.run_audit(True, "differs from the source-frozen case")
+        del answer["line_template"]
+        self.run_audit(True, "estimate: candidate/readback differs")
+
     def test_denies_wrapper_only_stale_revisions_and_unknowns(self):
         spec=self.spec.read_text()
         anchor=self.inv["rules"][1]["anchors"]

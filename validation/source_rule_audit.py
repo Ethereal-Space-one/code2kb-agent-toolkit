@@ -43,6 +43,15 @@ def fingerprint(value):
                                     separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def example_parts(template, key):
+    if not isinstance(template, str) or template.count("{answer}") != 1 or template.splitlines() != [template]:
+        raise ValueError(f"{key}: need one example line with one {{answer}} placeholder")
+    left, right = template.split("{answer}")
+    if not left.strip():
+        raise ValueError(f"{key}: identify the example before its result")
+    return left, right
+
+
 def freeze(inventory, module_id, repositories):
     fields(inventory, "module_id entry rules unknowns")
     if inventory["module_id"] != module_id:
@@ -55,7 +64,12 @@ def freeze(inventory, module_id, repositories):
     pins = {}
     questions = []
     for key, row in rules.items():
-        fields(row, "id field rule anchors question expected check")
+        keys = "id field rule anchors question expected check"
+        fields(row, keys + (" example_template" if "example_template" in row else ""))
+        if "example_template" in row:
+            if row["check"] != "example":
+                raise ValueError(f"{key}: only literal examples accept an example_template")
+            example_parts(row["example_template"], key)
         if row["check"] not in ("example", "reader"):
             raise ValueError(f"{key}: unsupported comparison mode")
         for prop in ("field", "rule", "question", "expected"):
@@ -85,9 +99,15 @@ def reconcile(inventory, frozen, expected_digest, readback, docs, facts):
                          (sorted(set(rules)-set(answers)), sorted(set(answers)-set(rules))))
     if frozen["unresolved_count"]:
         raise ValueError("source chain is incomplete; retain unknowns, do not declare complete")
+    used_slots = {}
     for key, answer in answers.items():
         example = rules[key]["check"] == "example"
-        keys = "id fact_id file body_sha256 " + ("line_template" if example else "quote observed")
+        pinned_template = rules[key].get("example_template")
+        keys = "id fact_id file body_sha256"
+        if not example:
+            keys += " quote observed"
+        elif pinned_template is None or "line_template" in answer:
+            keys += " line_template"
         fields(answer, keys)
         for prop in keys.split():
             text(answer[prop])
@@ -103,17 +123,23 @@ def reconcile(inventory, frozen, expected_digest, readback, docs, facts):
         if example:
             # Match a unique entire *existing* example line. No answer supplied by the author.
             # Literal context, not a regex or executable expression.
-            template = answer["line_template"]
-            if template.count("{answer}") != 1 or len(template.splitlines()) != 1:
-                raise ValueError(f"{key}: need one example line with one {{answer}} placeholder")
-            left, right = template.split("{answer}")
-            if not left.strip():
-                raise ValueError(f"{key}: identify the example before its result")
-            values = [line[len(left):len(line)-len(right)] for line in doc.body.splitlines()
-                      if line.startswith(left) and line.endswith(right) and len(line) >= len(left) + len(right)]
-            if len(values) != 1:
+            template = answer.get("line_template", pinned_template)
+            if pinned_template is not None and template != pinned_template:
+                raise ValueError(f"{key}: example differs from the source-frozen case")
+            left, right = example_parts(template, key)
+            hits = [(n, line) for n, line in enumerate(doc.body.splitlines())
+                    if line.startswith(left) and line.endswith(right) and len(line) >= len(left) + len(right)]
+            if len(hits) != 1:
                 raise ValueError(f"{key}: example missing or ambiguous in the actual candidate")
-            observed = values[0]
+            n, line = hits[0]
+            end = len(line) - len(right)
+            slot = (answer["file"], n, len(left), end)
+            # Distinct rules may intentionally share one worked result, but that
+            # decision must be made by the source reviewer, not after seeing it.
+            if slot in used_slots and not (pinned_template and used_slots[slot] == pinned_template):
+                raise ValueError(f"{key}: multiple rules reuse one result; freeze the shared case explicitly or use distinct examples")
+            used_slots[slot] = pinned_template
+            observed = line[len(left):end]
         else:
             if answer["quote"] not in doc.body:
                 raise ValueError(f"{key}: quoted basis missing from the candidate body")
@@ -122,4 +148,5 @@ def reconcile(inventory, frozen, expected_digest, readback, docs, facts):
             raise ValueError(f"{key}: candidate/readback differs from the independent source answer")
     return {"status": "compared", "rules_compared": len(rules),
             "literal_examples_compared": sum(r["check"] == "example" for r in rules.values()),
+            "source_bound_examples": sum("example_template" in r for r in rules.values()),
             "inventory_sha256": expected_digest, "semantic_completeness_proven": False}
