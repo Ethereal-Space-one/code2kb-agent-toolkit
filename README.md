@@ -4,78 +4,21 @@
 
 **简体中文** · [English](README.en.md)
 
-**让 AI 把代码里的业务规则，整理成机器人可以检索的知识。**
+**让 AI 把代码里的业务逻辑，整理成机器人可以检索的知识。**
 
 把源码仓库、提取范围和这套工具交给你现有的 AI 编码助手。
 
 AI 沿代码整理功能、流程、限制和问答；`code2kb` 检查证据记录、审核状态和发布文件，帮助你得到可维护的业务与研发知识。
 
-[适合谁](#适合谁使用) · [知识产物](#知识产物) · [快速开始](#快速开始) · [常见问题](#常见问题) · [文档](#文档)
+**[开始第一次提取 →](#快速开始)** · [插件安装](#插件安装) · [查看知识产物](#知识产物) · [文档](#文档)
 
 ![Code2KB：源码经 AI 取证、写作与审核，生成知识文件，供外部 FTS 或向量索引及机器人问答使用](assets/readme/overview.svg)
 
 <br>
 
-## 适合谁使用
-
-- **业务系统维护者**：把反复翻代码解释的规则，整理为可查询的知识。
-
-- **知识库与机器人开发者**：从已有系统提取功能、流程和限制，作为问答语料。
-
-- **项目交接与文档维护者**：把说明与固定源码版本关联，保留实现依据和待确认项。
-
-首次使用可以选一个明确的小模块。先让 AI 说明约定范围和缺口，再提取其中的知识，不必一开始就处理整个系统。
-
-<br>
-
-## 知识产物
-
-| 产物 | 包含什么 | 怎么使用 |
-| --- | --- | --- |
-| **业务版** | 功能说明、操作流程、规则限制、常见问答 | 给业务人员阅读，或作为业务机器人语料 |
-| **研发版** | 同一份业务正文，加上实现、接口、方法与源码依据 | 给开发者核对和维护 |
-| **内部知识源** | 功能大纲、结构化事实、草稿与待确认事项 | 维护知识，不导入业务机器人 |
-| **可选检索版** | 从已发布正文整理的主题单元，保留条件、例外、未知和出处 | 评测、审计后交给外部 FTS 或向量索引 |
-
-输出形式示意，依据仓库内的[订单示例](conformance/english/knowledge.md)，不是线上运行结论：
-
-> **问：登录后能查看所有订单吗？**
->
-> 答：该示例中，登录用户只能查看分配区域内的订单。实际区域分配和线上表现尚未验证，不能据此认定某个账号一定有权查看。
-
-接入问答系统时，链路为 **业务知识 → FTS／向量召回 → 问答模型组织答案**。使用方提供索引服务、问答模型和机器人部署。
-
-经过评测的检索版有单独的审计路径；直接拆分业务版建立自有索引时，由使用方检查分块、受众隔离和版本切换。
-
-<br>
-
-### 可选：控件行为与集合范围
-
-按钮何时显示、能否点击、忙碌意味着什么，不能只用任务流程代替。可在内部规格中填写有事实依据的控件状态与转换，再用只读 `render-ui-facts` 生成双版候选，经既有复核和审核后发布。它不自动抽取前端、不推断线上结果；启用章节须用 2.4+ 维护。[交互契约与生命周期](docs/ui-behavior-contract.md) · [可复现控件样例](conformance/ui-behavior/README.md)
-
-列表筛选、分页、跨页选择、批量和导出可先用既有事实与正文准确表达，不需要新的集合对象或任务引擎。[集合参考场景与回答重放](conformance/collection-scope/README.md)
-
-<br>
-
-## 插件安装
-
-可直接按版本安装的是 [v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1)。下表固定使用该正式版本；裸包名与 GitHub 的 Latest 指针可能还在旧版。三种宿主选一种即可：
-
-| 宿主 | 安装 2.5.1 |
-| --- | --- |
-| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.5.1`。裸包名跟随 npm 的 `latest`，不一定是这个版本。 |
-| Claude Code | 从上方 Release 下载 Claude ZIP，解压到空目录，用 `claude --plugin-dir <解压目录>` 启动。 |
-| Codex | 按下方快速开始检出 v2.5.1，在仓库根目录运行 `codex plugin marketplace add .` 和 `codex plugin add code2kb@code2kb`。不用下载 Codex ZIP。 |
-
-新开会话，让 Agent 用 Code2KB 盘点一个小模块。插件内置 Skill 和 CLI，运行需要 Git 和 Python 3.9+。未发行的源码改动请使用[指定提交的安装与核对流程](docs/plugin-installation.md)，不要用已发行的包代替。
-
-DSH Web 可使用 `dsh plugin --profile web add code2kb-dsh@2.5.1`。2.5.1 声明的最低 DSH 版本为 0.2.2-rc.1。
-
-This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
-
-<br>
-
 ## 快速开始
+
+先选一个小模块。第一轮能交出一条带条件、例外和源码出处的待审规则，就算走通。体验流程不需要发布。
 
 准备 **Git、Python 3.9+** 和能够读取本机仓库的 AI 编码助手。修改类命令需要 `fcntl` 文件锁，可在 Linux／macOS 等提供该模块的平台运行；其他平台可运行只读检查。
 
@@ -153,6 +96,57 @@ python3 -B examples/create_demo.py
 
 <br>
 
+## 插件安装
+
+可直接按版本安装的是 [v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1)。下表固定使用该正式版本；裸包名与 GitHub 的 Latest 指针可能还在旧版。三种宿主选一种即可：
+
+| 宿主 | 安装 2.5.1 |
+| --- | --- |
+| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.5.1`。裸包名跟随 npm 的 `latest`，不一定是这个版本。 |
+| Claude Code | 从上方 Release 下载 Claude ZIP，解压到空目录，用 `claude --plugin-dir <解压目录>` 启动。 |
+| Codex | 按下方快速开始检出 v2.5.1，在仓库根目录运行 `codex plugin marketplace add .` 和 `codex plugin add code2kb@code2kb`。不用下载 Codex ZIP。 |
+
+新开会话，让 Agent 用 Code2KB 盘点一个小模块。插件内置 Skill 和 CLI，运行需要 Git 和 Python 3.9+。未发行的源码改动请使用[指定提交的安装与核对流程](docs/plugin-installation.md)，不要用已发行的包代替。
+
+DSH Web 可使用 `dsh plugin --profile web add code2kb-dsh@2.5.1`。2.5.1 声明的最低 DSH 版本为 0.2.2-rc.1。
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
+<br>
+
+## 知识产物
+
+| 产物 | 包含什么 | 怎么使用 |
+| --- | --- | --- |
+| **业务版** | 功能说明、操作流程、规则限制、常见问答 | 给业务人员阅读，或作为业务机器人语料 |
+| **研发版** | 同一份业务正文，加上实现、接口、方法与源码依据 | 给开发者核对和维护 |
+| **内部知识源** | 功能大纲、结构化事实、草稿与待确认事项 | 维护知识，不导入业务机器人 |
+| **可选检索版** | 从已发布正文整理的主题单元，保留条件、例外、未知和出处 | 评测、审计后交给外部 FTS 或向量索引 |
+
+输出形式示意，依据仓库内的[订单示例](conformance/english/knowledge.md)，不是线上运行结论：
+
+> **问：登录后能查看所有订单吗？**
+>
+> 答：该示例中，登录用户只能查看分配区域内的订单。实际区域分配和线上表现尚未验证，不能据此认定某个账号一定有权查看。
+
+接入问答系统时，链路为 **业务知识 → FTS／向量召回 → 问答模型组织答案**。使用方提供索引服务、问答模型和机器人部署。
+
+经过评测的检索版有单独的审计路径；直接拆分业务版建立自有索引时，由使用方检查分块、受众隔离和版本切换。
+
+<br>
+
+## 适合谁使用
+
+- **业务系统维护者**：把反复翻代码解释的规则，整理为可查询的知识。
+
+- **知识库与机器人开发者**：从已有系统提取功能、流程和限制，作为问答语料。
+
+- **项目交接与文档维护者**：把说明与固定源码版本关联，保留实现依据和待确认项。
+
+首次使用可以选一个明确的小模块。先让 AI 说明约定范围和缺口，再提取其中的知识，不必一开始就处理整个系统。
+
+<br>
+
 ## 常见问题
 
 **它与直接让 AI 总结代码有什么不同？**
@@ -180,6 +174,14 @@ python3 -B examples/create_demo.py
 <br>
 
 ## 按需扩展
+
+### 可选：控件行为与集合范围
+
+按钮何时显示、能否点击、忙碌意味着什么，不能只用任务流程代替。可在内部规格中填写有事实依据的控件状态与转换，再用只读 `render-ui-facts` 生成双版候选，经既有复核和审核后发布。它不自动抽取前端、不推断线上结果；启用章节须用 2.4+ 维护。[交互契约与生命周期](docs/ui-behavior-contract.md) · [可复现控件样例](conformance/ui-behavior/README.md)
+
+列表筛选、分页、跨页选择、批量和导出可先用既有事实与正文准确表达，不需要新的集合对象或任务引擎。[集合参考场景与回答重放](conformance/collection-scope/README.md)
+
+<br>
 
 - **全栈取证**：[按实际系统职责盘点](skills/extract-app-knowledge/references/全栈范围盘点.md)，调查跨语言调用、消息任务、原生组件与配置覆盖；[公开案例](conformance/full-stack/README.md)检查条件与未知的保留。
 
@@ -260,7 +262,7 @@ code2kb analyze-candidates --project-root /path/to/knowledge-project \
 | 导入检索系统 | [检索契约](docs/retrieval-contract.md) |
 | 判断工具保证到哪里 | [保证范围](docs/assurance-matrix.md) |
 
-当前工程版本：`2.5.1`（源码标识，不代表 npm 或 GitHub 已发行）。[2.5.1 改动与兼容提醒](docs/2.5.1-release-notes.md) · [2.4.1 正式下载](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.4.1) · [npm 2.4.1](https://www.npmjs.com/package/code2kb-dsh/v/2.4.1)。
+当前工程版本：`2.5.1`。 [GitHub Release v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1) · [npm 安装包 2.5.1](https://www.npmjs.com/package/code2kb-dsh/v/2.5.1) · [改动与兼容说明](docs/2.5.1-release-notes.md)。核对尚未发布的变更时以完整提交号为准，不以 `main` 上的版本号为准。
 
 本项目由 Code2KB Spec 更名为 **Code2KB Agent Toolkit**，仓库和 Python 包标识统一为 `code2kb-agent-toolkit`，命令仍为 `code2kb`。
 
