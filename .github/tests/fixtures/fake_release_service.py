@@ -67,22 +67,38 @@ def curl():
         return print("201", end="")
     assert not ({"--data", "--data-binary", "-X"} & set(args))
     data, status = {}, "200"
+    clock = root / "clock"
+    elapsed = float(clock.read_text()) if clock.exists() else 0
+    fault = state.get("post_write_fault") if published.exists() else None
+    if published.exists():
+        assert 0 < float(args[args.index("--max-time") + 1]) <= min(30, 240 - elapsed)
     if url == registry + f"/-/package/{package}/dist-tags":
         data = {"latest": state["latest"]}
-        if published.exists():
-            data[dist_tag] = version
+        if published.exists() and elapsed >= state.get("channel_after", 0):
+            data[dist_tag] = "0.0.1" if fault == "wrong_channel" else version
+        if fault == "moved_latest":
+            data["latest"] = "9.9.9"
         data.update(state.get("extra_tags", {}))
     elif url == registry + f"/{package}/{version}":
         if state.get("registry_unavailable") or (published.exists() and state.get("post_write_read_fails")):
             status = "503"
-        elif not published.exists():
+        elif fault == "forbidden":
+            status = "403"
+        elif not published.exists() or elapsed < state.get("metadata_after", 0):
             status = "404"
         else:
             integrity = "sha512-" + base64.b64encode(hashlib.sha512(published.read_bytes()).digest()).decode()
-            data = {"name": package, "version": version, "gitHead": state["commit"],
+            data = {"name": package, "version": version, "gitHead": "0" * 40 if fault == "wrong_commit" else state["commit"],
                     "dist": {"integrity": integrity, "tarball": registry + f"/{package}/-/{filename}"}}
     elif url == registry + f"/{package}/-/{filename}" and published.exists():
-        data = published.read_bytes()
+        if fault == "size_error":
+            sys.exit(63)
+        if elapsed < state.get("archive_after", 0):
+            status = "404"
+        else:
+            data = published.read_bytes()
+            if fault == "wrong_bytes":
+                data = bytes([data[0] ^ 1]) + data[1:]
     else:
         raise ValueError(f"Unexpected fake GET: {url}")
     Path(args[args.index("--output") + 1]).write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
