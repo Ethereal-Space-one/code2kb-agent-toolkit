@@ -4,7 +4,7 @@
 
 [简体中文](README.md) · **English**
 
-**Turn business rules in code into knowledge your bot can retrieve.**
+**Turn business logic in code into knowledge your bot can retrieve.**
 
 Give your existing coding agent the source repositories, a defined scope and this toolkit.
 
@@ -260,7 +260,7 @@ Code and IDs in these diagrams illustrate the structure. The detail diagrams use
 | Import into retrieval | [Retrieval contract](docs/retrieval-contract.md) |
 | Understand guarantees | [Assurance boundaries](docs/assurance-matrix.md) |
 
-[GitHub Release v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1) · [npm package 2.5.1](https://www.npmjs.com/package/code2kb-dsh/v/2.5.1) · [Changes and compatibility](docs/2.5.1-release-notes.md#english). For unreleased changes, use the exact commit, not the version string in `main`.
+Current project version: `2.5.1`. [GitHub Release v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1) · [npm package 2.5.1](https://www.npmjs.com/package/code2kb-dsh/v/2.5.1) · [Changes and compatibility](docs/2.5.1-release-notes.md#english). For unreleased changes, use the exact commit, not the version string in `main`.
 
 Formerly Code2KB Spec, **Code2KB Agent Toolkit** now uses `code2kb-agent-toolkit` for its repository and Python distribution; the command remains `code2kb`.
 

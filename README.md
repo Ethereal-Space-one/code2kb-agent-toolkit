@@ -4,7 +4,7 @@
 
 **简体中文** · [English](README.en.md)
 
-**让 AI 把代码里的业务规则，整理成机器人可以检索的知识。**
+**让 AI 把代码里的业务逻辑，整理成机器人可以检索的知识。**
 
 把源码仓库、提取范围和这套工具交给你现有的 AI 编码助手。
 
@@ -262,7 +262,7 @@ code2kb analyze-candidates --project-root /path/to/knowledge-project \
 | 导入检索系统 | [检索契约](docs/retrieval-contract.md) |
 | 判断工具保证到哪里 | [保证范围](docs/assurance-matrix.md) |
 
-[GitHub Release v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1) · [npm 安装包 2.5.1](https://www.npmjs.com/package/code2kb-dsh/v/2.5.1) · [改动与兼容说明](docs/2.5.1-release-notes.md)。核对尚未发布的变更时以完整提交号为准，不以 `main` 上的版本号为准。
+当前工程版本：`2.5.1`。 [GitHub Release v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1) · [npm 安装包 2.5.1](https://www.npmjs.com/package/code2kb-dsh/v/2.5.1) · [改动与兼容说明](docs/2.5.1-release-notes.md)。核对尚未发布的变更时以完整提交号为准，不以 `main` 上的版本号为准。
 
 本项目由 Code2KB Spec 更名为 **Code2KB Agent Toolkit**，仓库和 Python 包标识统一为 `code2kb-agent-toolkit`，命令仍为 `code2kb`。
 
