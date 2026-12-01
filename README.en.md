@@ -10,68 +10,15 @@ Give your existing coding agent the source repositories, a defined scope and thi
 
 The agent traces code and writes features, workflows, rules and Q&A; `code2kb` checks evidence records, review state and release files so the knowledge can be maintained.
 
-[Who it is for](#who-it-is-for) · [Outputs](#outputs) · [Quick start](#quick-start) · [FAQ](#faq) · [Documentation](#documentation)
+**[Try your first extraction →](#quick-start)** · [Install as a plugin](#install-as-a-plugin) · [See the outputs](#outputs) · [Documentation](#documentation)
 
 ![Code2KB: source becomes reviewed knowledge through AI evidence gathering and writing, then feeds external FTS or vector retrieval and bot Q&A](assets/readme/overview.en.svg)
 
 <br>
 
-## Who it is for
-
-- **Business-system maintainers** who repeatedly inspect code to explain how a feature works.
-
-- **Knowledge-base and bot builders** who need rules, workflows and limitations from an existing system.
-
-- **Teams handing over or maintaining projects** who need explanations tied to fixed source revisions, with evidence and open questions.
-
-Start with a clearly scoped module. Have the agent describe the scope and gaps before extracting knowledge; the first task does not need to cover the whole system.
-
-<br>
-
-## Outputs
-
-| Output | Contents | Use |
-| --- | --- | --- |
-| **Business view** | Features, workflows, rules, limitations and Q&A | For business readers or a business bot's corpus |
-| **Engineering view** | The same business text plus implementation, APIs, methods and source evidence | For developers to verify and maintain |
-| **Internal knowledge source** | Functional inventory, structured facts, drafts and unresolved questions | For maintenance; keep it out of the business corpus |
-| **Optional retrieval view** | Topic units from published text, preserving conditions, exceptions, unknowns and sources | Evaluate and audit before importing into external FTS or vector indexes |
-
-Example text based on the bundled [order fixture](conformance/english/knowledge.md), not a production observation:
-
-> **Q: Does signing in let me view every order?**
->
-> A: In this example, signed-in users can only view orders in their assigned regions. Actual region assignments and production behavior have not been verified, so access for any particular account cannot be assumed.
-
-A Q&A system uses **business knowledge → FTS/vector retrieval → model-composed answers**. You provide the index service, answer model and bot deployment.
-
-The evaluated retrieval extension has its own audit path; consumers who split base business files themselves check chunk boundaries, audience isolation and version switching.
-
-<br>
-
-## Install as a plugin
-
-Install the published [v2.4.1 release](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.4.1). The examples below pin that published version. Review 2.5.1 source changes by exact commit, not by the project version alone. Choose one host:
-
-| Host | Install 2.4.1 |
-| --- | --- |
-| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.4.1`. A bare name follows npm’s `latest` and may install a different version. |
-| Claude Code | Download the Claude ZIP from the release above, extract it into an empty folder, then launch `claude --plugin-dir <extracted-folder>`. |
-| Codex | Check out v2.4.1 as shown in Quick start below. At the repository root, run `codex plugin marketplace add .`, then `codex plugin add code2kb@code2kb`. You don’t need the Codex ZIP. |
-
-Start a new session and ask the agent to inventory a small module with Code2KB. The plugins bundle the skill and CLI and require Git and Python 3.9+. To try the 2.5.1 candidate, [install and verify the exact source commit](docs/plugin-installation.md#english) instead of using a released package.
-
-<br>
-
-## Optional: controls and collection scope
-
-Authored control states and transitions can capture visibility, enablement, busy feedback, guards and outcomes using existing verified facts. The read-only `render-ui-facts` command returns business/engineering candidates, not approved or published knowledge. It does not extract front-end behavior or verify runtime outcomes. UI-enabled projects must use 2.4+ for validation and impact review. [English workflow](docs/usage.en.md#optional-authored-ui-behavior) · [Reproducible UI fixture](conformance/ui-behavior/README.md)
-
-The [bounded collection example](conformance/collection-scope/README.md) uses existing facts, prose and retrieval to distinguish filtering, pagination, cross-page selection, page/all-match selection, batch targets and export targets. It adds no collection schema or workflow engine.
-
-<br>
-
 ## Quick start
+
+Start with one module. A good first result is a draft that explains one rule, includes its conditions or exceptions, and points to the exact source evidence. You do not need to publish it to try the workflow.
 
 Requires **Git, Python 3.9+**, and a coding agent that can read local repositories. Mutating commands require `fcntl` file locking on platforms such as Linux and macOS; other platforms can run read-only checks.
 
@@ -80,7 +27,7 @@ Requires **Git, Python 3.9+**, and a coding agent that can read local repositori
 Use a separate virtual environment. If the old package is installed, first run `python3 -m pip uninstall code2kb-spec` in that environment; both packages use the same command.
 
 ```bash
-git clone --branch v2.4.1 --depth 1 https://github.com/Ethereal-Space-one/code2kb-agent-toolkit.git
+git clone --branch v2.5.1 --depth 1 https://github.com/Ethereal-Space-one/code2kb-agent-toolkit.git
 cd code2kb-agent-toolkit
 python3 -m venv .venv
 . .venv/bin/activate
@@ -149,6 +96,55 @@ The script creates temporary source and knowledge projects, runs a check and pri
 
 <br>
 
+## Install as a plugin
+
+Install the published [v2.5.1 release](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1). The examples below pin that published version. Choose one host:
+
+| Host | Install 2.5.1 |
+| --- | --- |
+| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.5.1`. A bare name follows npm’s `latest` and may install a different version. |
+| Claude Code | Download the Claude ZIP from the release above, extract it into an empty folder, then launch `claude --plugin-dir <extracted-folder>`. |
+| Codex | Check out v2.5.1 as shown in Quick start below. At the repository root, run `codex plugin marketplace add .`, then `codex plugin add code2kb@code2kb`. You don’t need the Codex ZIP. |
+
+Start a new session and ask the agent to inventory a small module with Code2KB. The plugins bundle the skill and CLI and require Git and Python 3.9+. For unreleased changes, [install and verify the exact source commit](docs/plugin-installation.md#english) rather than using the released package.
+
+On DSH Web, use `dsh plugin --profile web add code2kb-dsh@2.5.1`. The declared minimum DSH version for 2.5.1 is 0.2.2-rc.1.
+
+<br>
+
+## Outputs
+
+| Output | Contents | Use |
+| --- | --- | --- |
+| **Business view** | Features, workflows, rules, limitations and Q&A | For business readers or a business bot's corpus |
+| **Engineering view** | The same business text plus implementation, APIs, methods and source evidence | For developers to verify and maintain |
+| **Internal knowledge source** | Functional inventory, structured facts, drafts and unresolved questions | For maintenance; keep it out of the business corpus |
+| **Optional retrieval view** | Topic units from published text, preserving conditions, exceptions, unknowns and sources | Evaluate and audit before importing into external FTS or vector indexes |
+
+Example text based on the bundled [order fixture](conformance/english/knowledge.md), not a production observation:
+
+> **Q: Does signing in let me view every order?**
+>
+> A: In this example, signed-in users can only view orders in their assigned regions. Actual region assignments and production behavior have not been verified, so access for any particular account cannot be assumed.
+
+A Q&A system uses **business knowledge → FTS/vector retrieval → model-composed answers**. You provide the index service, answer model and bot deployment.
+
+The evaluated retrieval extension has its own audit path; consumers who split base business files themselves check chunk boundaries, audience isolation and version switching.
+
+<br>
+
+## Who it is for
+
+- **Business-system maintainers** who repeatedly inspect code to explain how a feature works.
+
+- **Knowledge-base and bot builders** who need rules, workflows and limitations from an existing system.
+
+- **Teams handing over or maintaining projects** who need explanations tied to fixed source revisions, with evidence and open questions.
+
+Start with a clearly scoped module. Have the agent describe the scope and gaps before extracting knowledge; the first task does not need to cover the whole system.
+
+<br>
+
 ## FAQ
 
 **How does this differ from asking an agent to summarize code?**
@@ -176,6 +172,14 @@ Business bots consume released business files or evaluated business retrieval un
 <br>
 
 ## Optional capabilities
+
+### Optional: controls and collection scope
+
+Authored control states and transitions can capture visibility, enablement, busy feedback, guards and outcomes using existing verified facts. The read-only `render-ui-facts` command returns business/engineering candidates, not approved or published knowledge. It does not extract front-end behavior or verify runtime outcomes. UI-enabled projects must use 2.4+ for validation and impact review. [English workflow](docs/usage.en.md#optional-authored-ui-behavior) · [Reproducible UI fixture](conformance/ui-behavior/README.md)
+
+The [bounded collection example](conformance/collection-scope/README.md) uses existing facts, prose and retrieval to distinguish filtering, pagination, cross-page selection, page/all-match selection, batch targets and export targets. It adds no collection schema or workflow engine.
+
+<br>
 
 - **Full-stack evidence:** [inventory actual system roles](skills/extract-app-knowledge/references/全栈范围盘点.md), then investigate cross-language calls, tasks, native components and configuration overrides. [Public cases](conformance/full-stack/README.md) check preservation of conditions and unknowns.
 
@@ -256,7 +260,7 @@ Code and IDs in these diagrams illustrate the structure. The detail diagrams use
 | Import into retrieval | [Retrieval contract](docs/retrieval-contract.md) |
 | Understand guarantees | [Assurance boundaries](docs/assurance-matrix.md) |
 
-Current project version: `2.5.1` (source identity, not proof of GitHub or npm publication). [2.5.1 changes and compatibility](docs/2.5.1-release-notes.md#english) · [2.4.1 downloads](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.4.1) · [npm 2.4.1](https://www.npmjs.com/package/code2kb-dsh/v/2.4.1).
+[GitHub Release v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1) · [npm package 2.5.1](https://www.npmjs.com/package/code2kb-dsh/v/2.5.1) · [Changes and compatibility](docs/2.5.1-release-notes.md#english). For unreleased changes, use the exact commit, not the version string in `main`.
 
 Formerly Code2KB Spec, **Code2KB Agent Toolkit** now uses `code2kb-agent-toolkit` for its repository and Python distribution; the command remains `code2kb`.
 
