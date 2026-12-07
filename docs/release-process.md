@@ -101,8 +101,17 @@ python3 -B scripts/release_validation.py verify-bundle --bundle-dir "$bundle" --
 
 **使用方注意。** 新版本发布后可按确切版号安装，例：`npm install code2kb-dsh@2.5.0`（仅说明格式，不代表 2.5.0 已存在）。裸包名仍跟随原有 `latest`。如未来需要向前推广，所有者必须**另行批准**，先重新读取当前状态、核对已公开的两个目的地和目标归档，不能回退现有更高版本。本仓库没有增加推广命令、长期认证令牌或 staged-publishing 配置。
 
-**失败恢复不是重跑。** npm 命令超时／返回非零后只做有界只读核对，绝不重新发送发布。读取超时、返回异常、读回不匹配或标签改变均须人工核对。若 npm 已成功而 GitHub 失败，npm 版号可能已永久占用，GitHub 可能已有未完成草稿；若最终响应丢失，GitHub 发行也可能实际已公开。保留本次 ID、五份文件、两份摘要及 Actions 记录，先只读核对两端；禁止再次触发写入、重建同版本、移动标签、覆盖资产或盲删草稿。由所有者单独决定恢复或用新版本修正。任何服务中断都不等价于“尚未发布”。
+## DSH 社区市场验收
+
+每次正式发版后，先核对 GitHub 的确切正式标签、npm 同版归档与发布校验值一致，并在隔离 DSH 配置中验证按精确版本安装。不要把源码版号、只有 Git 标签或第三方页面当发布证明。
+
+- 复核 Open Plugin Market、DSH Plugin Hub、DSH Plugin Index（cj.codexve.cn）、dshbase 和 dsh.so，以及 polang233/dsh-plugin-index、bruc3van/awesome-dsh-plugin-pro、shutongX/dsh-plugins-index 等约定入口。已有条目追踪版本刷新或提交一次更正；没有的只走站方允许的收录入口。个人目录或无入口的站点明确列为无法上架。
+- 核对条目公布的安装来源、版本与命令，保留链接或回执；区分已提交、待审、已公开及自动索引延迟，不能把提交当作上架成功。未同步的入口在下一次复查前保留为待办。
+- 这一步不会改历史归档或默认标签。若某自动市场仅跟随 npm latest 或 GitHub Latest，单独列出影响范围并取得所有者批准，再走默认版本推广。
+
+**失败恢复不是重跑。** npm 提示成功不等于外部已经能安装。发布命令只发一次，不论成功、超时或返回非零，接下来最多用 4 分钟只读核对同版元数据、归档字节及版号标签。首次立即检查，后续从 2 秒退避到最多 30 秒；单次 GET 不超过剩余时间。暂不可见或临时网络错误可以等待；读回内容冲突、版号标签指向别处或 `latest` 改变则立即停止。窗口耗尽仍不可确认时，不运行 GitHub 发布，也不重发 npm；改用上面的 `reconcile` 命令只读核对。若 npm 已成功而 GitHub 失败，npm 版号可能已永久占用，GitHub 可能已有未完成草稿；若最终响应丢失，GitHub 发行也可能实际已公开。保留本次 ID、五份文件、两份摘要及 Actions 记录，先只读核对两端；禁止再次触发写入、重建同版本、移动标签、覆盖资产或盲删草稿。由所有者单独决定恢复或用新版本修正。任何服务中断都不等价于“尚未发布”。
 
 参考：[GitHub 不可变发行](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)、[环境保护](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)、[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)。
 
 本地验包、线上 CI 与两个公开发布端的结论可用[只读发布回执](evidence-review-receipt.md)集中核对。
+
