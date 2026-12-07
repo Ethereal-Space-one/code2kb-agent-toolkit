@@ -5,7 +5,7 @@ import json
 import runpy
 import subprocess
 import unittest
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import test_knowledge as fixture
@@ -13,6 +13,25 @@ import test_knowledge as fixture
 MODULE = "example.order.query"
 SOURCE = Path(__file__).resolve().parents[2] / "conformance/source-rule-audit/fictional.py"
 D = Decimal
+FORMULAS = SOURCE.with_name("formulas.md")
+ESTIMATE = "estimate_new = estimate_original * (1 - reduction / upper_original)"
+FEE = "fee_total = sum(round_half_up(item_amount * rate, 2) for each item)"
+BAD_ESTIMATE = ESTIMATE.replace(" / upper_original", " / upper_new")
+BAD_FEE = "fee_total = round_half_up(sum(item_amount * rate for each item), 2)"
+
+
+def fixture_formula_result(line):
+    """Interpret only the four known fixture expressions, never arbitrary document code."""
+    if line in (ESTIMATE, BAD_ESTIMATE):
+        estimate, upper, reduction = D(9), D(12), D(3)
+        denominator = upper if line == ESTIMATE else upper - reduction
+        return estimate * (1 - reduction / denominator)
+    if line in (FEE, BAD_FEE):
+        raw = [n * D("0.1") for n in (D(".15"), D(".15"))]
+        def round_item(n):
+            return n.quantize(D(".01"), rounding=ROUND_HALF_UP)
+        return sum(map(round_item, raw)) if line == FEE else round_item(sum(raw))
+    raise AssertionError(f"Unsupported synthetic expression: {line}")
 
 
 class RuleAuditTests(unittest.TestCase):
@@ -71,13 +90,23 @@ class RuleAuditTests(unittest.TestCase):
                 lines.append(f"{prompt}: {expected}.")
                 detail = {"line_template": prompt + ": {answer}."}
             self.card["answers"].append(dict(id=key, fact_id=fact, file=self.file.name, **detail))
-        # Protect formula-only regressions even if a worked example is accidentally left stale.
-        # This tiny reader understands exactly two sentences from OUR fixture; not a production parser.
-        lines.append("Scale the estimate using the original upper limit.")
-        self.inv["rules"].append(dict(id="estimate-reading", field="estimate", rule="original denominator",
-                                      anchors=[anchor("estimate = estimate")], question="Compute estimate from formula alone: 8, 10, reduction 2.",
-                                      expected="6.4", check="reader"))
-        self.card["answers"].append(dict(id="estimate-reading", fact_id="FACT-003", file=self.file.name))
+        # Use the same published example text the workflow points to, but derive
+        # expected values from separate inputs on the pinned synthetic source.
+        lines.append("## Weight estimate calculation"
+                     + FORMULAS.read_text(encoding="utf-8").split("## Weight estimate calculation", 1)[1])
+        formulas = (
+            ("estimate-reading", "estimate", "estimate = estimate", "FACT-003",
+             "Compute estimate from formula: 9, original upper 12, reduction 3.",
+             oracle("tier", tuple(map(D, ("3", "9", "12", "3"))))[1]),
+            ("fee-reading", "fee", "return sum", "FACT-005",
+             "Compute fee from formula: two items of 0.15.",
+             oracle("fee", [D(".15"), D(".15")])),
+        )
+        for key, field, source_line, fact, question, expected in formulas:
+            self.inv["rules"].append(dict(id=key, field=field, rule="recompute from stated expression",
+                                          anchors=[anchor(source_line)], question=question,
+                                          expected=str(expected), check="reader"))
+            self.card["answers"].append(dict(id=key, fact_id=fact, file=self.file.name))
         self.spec.write_text(self.spec.read_text().replace("\n## 入口与接口", "".join(fact_rows)+"\n## 入口与接口"))
         self.file.write_text(self.file.read_text()+"\n"+"\n".join(lines)+"\n")
         self.pin = self.run_audit()["inventory_sha256"]
@@ -90,11 +119,12 @@ class RuleAuditTests(unittest.TestCase):
             digest=hashlib.sha256(self.file.read_bytes()).hexdigest()
             for a in self.card["answers"]:
                 a["body_sha256"]=digest
-                if a["id"] == "estimate-reading":
-                    line = next(l for l in self.file.read_text().splitlines() if l.startswith("Scale the estimate using"))
-                    denominator = {"Scale the estimate using the original upper limit.": D(10),
-                                   "Scale the estimate using the reduced upper limit.": D(8)}[line]
-                    a.update(quote=line, observed=str(D(8)*(1-D(2)/denominator)).rstrip("0").rstrip("."))
+                if a["id"] in ("estimate-reading", "fee-reading"):
+                    output = "estimate_new" if a["id"] == "estimate-reading" else "fee_total"
+                    line, = (line for line in self.file.read_text().splitlines()
+                             if f"`{output} =" in line)
+                    expression = line.split("`")[1]
+                    a.update(quote=expression, observed=str(fixture_formula_result(expression)))
             (root/"card.json").write_text(json.dumps(self.card))
             args += ["--expect-inventory-sha256",self.pin,"--readback",str(root/"card.json")]
         result=self.env.run_cli("rule-audit",*args)
@@ -109,8 +139,41 @@ class RuleAuditTests(unittest.TestCase):
         questions=self.run_audit()["questions"]
         self.assertNotIn("expected",questions[0])
         report=self.run_audit(True)
-        self.assertEqual((report["rules_compared"],report["literal_examples_compared"]),(9,7))
+        self.assertEqual((report["rules_compared"],report["literal_examples_compared"]),(10,7))
         self.assertFalse(report["semantic_completeness_proven"])
+
+    def test_engineering_retrieval_keeps_applicability_with_formula(self):
+        env = self.env
+        fixture.finalize_fixture(env.project, MODULE)
+        suite = env.root / "retrieval.json"
+        fixture.write(suite, json.dumps({
+            "schema_version": "0.1", "suite_id": "old-business-module", "audience": "business",
+            "cases": [{"case_id": "basic", "query": "用户能看到什么操作说明",
+                       "expected_module_ids": [MODULE], "expected_unit_ids": [],
+                       "required_phrases": ["这是用户能看到的操作说明"],
+                       "required_unknown_phrases": [], "forbidden_phrases": [], "top_k": 3}],
+        }, ensure_ascii=False))
+
+        def call(action, *args):
+            result = env.run_cli(action, *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        release = "formula-regression"
+        call("publish", "--release-id", release, "--with-retrieval", "--retrieval-suite", str(suite))
+        call("audit-release", "--release-id", release)
+        call("retrieval-audit", "--release-id", release)
+        for query, expression, applicability in (
+            ("Weight estimate calculation original upper reduction", ESTIMATE, "If reduction is nonpositive"),
+            ("Fee rounding calculation half-up summing", FEE, "using half-up before summing"),
+        ):
+            with self.subTest(query=query):
+                result = call("retrieval-query", "--audience", "engineering", "--query", query, "--top-k", "3")
+                self.assertEqual(result["release_id"], release)
+                relevant = [h for h in result["hits"] if expression in h["text"]]
+                self.assertTrue(any(applicability in hit["text"] for hit in relevant), result["hits"])
+                business = call("retrieval-query", "--query", query)
+                self.assertTrue(all(expression not in hit["text"] for hit in business["hits"]))
 
     def test_deleting_scope_evidence_and_example_together(self):
         self.spec.write_text("\n".join(s for s in self.spec.read_text().split("\n") if "| FACT-002 |" not in s))
@@ -130,10 +193,17 @@ class RuleAuditTests(unittest.TestCase):
                 self.file.write_text(correct.replace(good,bad))
                 self.run_audit(True,key+": candidate/readback differs")
 
-    def test_stale_correct_example_does_not_save_a_bad_formula_in_blind_readback(self):
-        self.file.write_text(self.file.read_text().replace("using the original upper limit.", "using the reduced upper limit."))
-        self.assertIn("estimate using upper 10: 6.4.", self.file.read_text())
-        self.run_audit(True,"estimate-reading: candidate/readback differs")
+    def test_stale_correct_examples_do_not_save_bad_expressions(self):
+        correct = self.file.read_text()
+        for key, good, bad, sample in (
+            ("estimate-reading", ESTIMATE, BAD_ESTIMATE, "estimate using upper 10: 6.4."),
+            ("fee-reading", FEE, BAD_FEE, "fee for two 0.05 items: 0.02."),
+        ):
+            with self.subTest(rule=key):
+                self.assertIn(good, correct)
+                self.file.write_text(correct.replace(good, bad))
+                self.assertIn(sample, self.file.read_text())
+                self.run_audit(True, key + ": candidate/readback differs")
 
     def test_two_different_inputs_with_the_same_answer_are_not_one_case(self):
         answers = {a["id"]: a for a in self.card["answers"]}
