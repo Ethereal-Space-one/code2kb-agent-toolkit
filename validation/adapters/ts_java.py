@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections import Counter
 from pathlib import PurePosixPath
 import re
 import subprocess
@@ -14,8 +16,18 @@ MAX_BYTES = 1024 * 1024
 SOURCE_SUFFIXES = {".ts", ".tsx", ".vue", ".js", ".jsx", ".java"}
 TS_LITERAL = re.compile(r"\b(?:url|path)\s*:\s*(['\"`])([^'\"`\r\n]+)\1")
 TS_DYNAMIC = re.compile(r"\b(?:url|path)\s*:\s*(?!\s*['\"`])([^,}\r\n]+)")
-JAVA_ANNOTATION = re.compile(r"@(?:GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping|RequestMapping)\s*\(([^)]*)\)")
-JAVA_LITERAL = re.compile(r"(?:value\s*=\s*|path\s*=\s*)?\"([^\"]+)\"")
+JAVA_MAPPING = re.compile(
+    r"@\s*(?:org\.springframework\.web\.bind\.annotation\.)?"
+    r"(?:Get|Post|Put|Patch|Delete|Request)Mapping\b"
+)
+# The alternatives consume an entire token, including unclosed comments/text
+# blocks. Only the code view is searched for executable annotation names.
+JAVA_NONCODE = re.compile(
+    r'//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)|"""(?:\\[\s\S]|"(?!"")|[^"\\])*(?:"""|\Z)'
+    r'|"(?:\\[^\n]|[^"\\\n])*(?:"|(?=\n|\Z))'
+    r"|'(?:\\[^\n]|[^'\\\n])*(?:'|(?=\n|\Z))"
+)
+JAVA_LITERAL = re.compile(r'\s*(?:(?:value|path)\s*=\s*)?"([^"\\\n]+)"\s*')
 METHOD = re.compile(r"\b(?:public|protected|private)\s+(?:static\s+)?[\w<>?,\[\].]+\s+([A-Za-z_][A-Za-z_0-9]*)\s*\(")
 
 
@@ -38,11 +50,53 @@ def candidate(role: str, path: str, line: int, kind: str, expression: str, statu
     }
 
 
+def java_candidates(role: str, path: str, text: str):
+    """Token-aware lexical scan, not Spring resolution or a Java compiler."""
+    code, arguments = [], []
+    last = 0
+    for token in JAVA_NONCODE.finditer(text):
+        prefix = text[last:token.start()]
+        raw = token[0]
+        blank = re.sub(r"[^\n]+", lambda m: " " * len(m[0]), raw)
+        code.extend((prefix, blank))
+        arguments.extend((prefix, blank if raw.startswith("/") else raw))
+        last = token.end()
+    code = "".join(code) + text[last:]
+    arguments = "".join(arguments) + text[last:]
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    # Balance once; parentheses inside comments, chars and literals are masked.
+    closed, stack = {}, []
+    for paren in re.finditer(r"[()]", code):
+        if paren[0] == "(":
+            stack.append(paren.start())
+        elif stack:
+            closed[stack.pop()] = paren.start()
+    for annotation in JAVA_MAPPING.finditer(code):
+        pos = annotation.end()
+        # Skip real whitespace/comments but don't leap over unrelated literals.
+        while pos < len(arguments) and arguments[pos].isspace():
+            pos += 1
+        end = closed.get(pos)
+        if end is None:
+            expression = annotation[0]
+            literal = None
+        else:
+            expression = arguments[pos + 1:end].strip()
+            literal = JAVA_LITERAL.fullmatch(expression)
+        static = literal is not None and not any(mark in literal[1] for mark in ("${", "#{"))
+        yield candidate(role, path, bisect_right(starts, annotation.start()), "java_route",
+                        literal[1] if static else expression or annotation[0],
+                        "candidate" if static else "unresolved")
+    for line, source in enumerate(code.split("\n"), start=1):
+        for method in METHOD.finditer(source):
+            yield candidate(role, path, line, "java_method", method[1], "candidate")
+
+
 def scan(repository_id: str, repository: dict, *, uniapp_manifest: str | None = None,
          scope: str | None = None) -> dict:
     repo, revision = repository["path"], repository["commit"]
     commit = git(repo, "rev-parse", "--verify", f"{revision}^{{commit}}").decode("ascii").strip()
-    entries = [value for value in git(repo, "ls-tree", "--full-name", "-r", "-z", commit).split(b"\0") if value]
+    entries = [value for value in git(repo, "ls-tree", "--full-name", "-r", "-l", "-z", commit).split(b"\0") if value]
     if scope:
         selected = []
         for entry in entries:
@@ -57,40 +111,43 @@ def scan(repository_id: str, repository: dict, *, uniapp_manifest: str | None = 
     if len(entries) > MAX_FILES:
         raise CandidateError("固定提交文件数量超过候选扫描上限")
     results = []
+    attempted, scanned, skipped = 0, 0, Counter()
     for entry in entries:
         try:
             descriptor, encoded_path = entry.split(b"\t", 1)
-            mode, kind, _ = descriptor.decode("ascii").split(" ")
+            mode, kind, _, size = descriptor.decode("ascii").split()
             path = encoded_path.decode("utf-8")
         except (ValueError, UnicodeError) as exc:
             raise CandidateError("Git 文件目录包含无效记录") from exc
-        if mode not in {"100644", "100755"} or kind != "blob":
-            continue
         if PurePosixPath(path).suffix not in SOURCE_SUFFIXES:
             continue
+        attempted += 1
+        if mode not in {"100644", "100755"} or kind != "blob":
+            skipped["non_regular"] += 1
+            continue
+        if int(size) > MAX_BYTES:
+            skipped["oversized"] += 1
+            continue
         raw = git(repo, "show", f"{commit}:{path}")
-        if len(raw) > MAX_BYTES or b"\0" in raw:
+        if b"\0" in raw:
+            skipped["binary"] += 1
             continue
         try:
             # Match snapshot/verifier physical lines, not Unicode display separators.
             lines = [line.decode("utf-8") for line in raw.splitlines()]
         except UnicodeError:
+            skipped["non_utf8"] += 1
+            continue
+        scanned += 1
+        if path.endswith(".java"):
+            results.extend(java_candidates(repository_id, path, "\n".join(lines)))
             continue
         for number, line in enumerate(lines, start=1):
-            if path.endswith(".java"):
-                for match in JAVA_ANNOTATION.finditer(line):
-                    literal = JAVA_LITERAL.search(match[1])
-                    simple_literal = bool(literal and re.fullmatch(r"\s*(?:(?:value|path)\s*=\s*)?\"[^\"]+\"\s*", match[1]))
-                    results.append(candidate(repository_id, path, number, "java_route", literal[1] if simple_literal else match[1].strip(), "candidate" if simple_literal else "unresolved"))
-                match = METHOD.search(line)
-                if match:
-                    results.append(candidate(repository_id, path, number, "java_method", match[1], "candidate"))
-            else:
-                for match in TS_LITERAL.finditer(line):
-                    dynamic_template = match[1] == "`" and "${" in match[2]
-                    results.append(candidate(repository_id, path, number, "typescript_path", match[2], "unresolved" if dynamic_template else "candidate"))
-                for match in TS_DYNAMIC.finditer(line):
-                    results.append(candidate(repository_id, path, number, "typescript_dynamic_path", match[1].strip(), "unresolved"))
+            for match in TS_LITERAL.finditer(line):
+                dynamic_template = match[1] == "`" and "${" in match[2]
+                results.append(candidate(repository_id, path, number, "typescript_path", match[2], "unresolved" if dynamic_template else "candidate"))
+            for match in TS_DYNAMIC.finditer(line):
+                results.append(candidate(repository_id, path, number, "typescript_dynamic_path", match[1].strip(), "unresolved"))
     if uniapp_manifest:
         uniapp_manifest, manifest_text = read_uniapp_manifest({**repository, "commit": commit}, uniapp_manifest)
         routes = parse_uniapp_pages(manifest_text, uniapp_manifest)
@@ -112,5 +169,6 @@ def scan(repository_id: str, repository: dict, *, uniapp_manifest: str | None = 
     return {
         "schema_version": "0.1", "repository_id": repository_id, "commit": commit,
         "capability": "deterministic_candidates_only", "candidates": results,
+        "coverage": {"attempted_files": attempted, "scanned_files": scanned, "skipped": dict(sorted(skipped.items()))},
         "unresolved": sum(item["status"] == "unresolved" for item in results),
     }
