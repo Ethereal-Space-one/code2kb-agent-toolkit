@@ -4,7 +4,7 @@ Claude Code、Codex 和 DeepSeek Harness 共用同一份知识提取 Skill 和 P
 
 ## 先选定你要的版本
 
-- **安装已发行的 2.5.1**：[v2.5.1 Release](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1) 提供插件附件。Claude Code / Codex 也可选干净的 `v2.5.1` 检出；DSH 用 `dsh plugin --profile desktop add code2kb-dsh@2.5.1`。核对裸包名将安装哪一版：`npm view code2kb-dsh dist-tags --json`。未发行源码请按下方完整提交号验证，同一版号可能对应不同提交。
+- **安装已发行的 2.6.0**：[v2.6.0 Release](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.6.0) 提供插件附件。Claude Code / Codex 也可选干净的 `v2.6.0` 检出；DSH 用 `dsh plugin --profile desktop add code2kb-dsh@2.6.0`。核对裸包名将安装哪一版：`npm view code2kb-dsh dist-tags --json`。未发行源码请按下方完整提交号验证，同一版号可能对应不同提交。
 - **验证未发布的取证指引**：记录评审对象的完整 Git 提交号，另取该提交的干净检出。不要用 npm 正式包替代，也不要仅核对工程版号或入口 `SKILL.md`；候选提交可沿用旧版号和入口，却已改变其引用的取证、复核契约。
 
 ## 从指定提交安装
@@ -45,7 +45,7 @@ python3 -B scripts/package_plugins.py --commit REV --output-dir /tmp/code2kb-plu
 
 ## English
 
-**Install published 2.5.1:** Get the plugin assets from the [v2.5.1 release](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1), check out `v2.5.1` for Claude Code/Codex, or run `dsh plugin --profile desktop add code2kb-dsh@2.5.1` for DSH. To see what the unpinned package name would install, run `npm view code2kb-dsh dist-tags --json`. For unreleased source changes use the exact-commit path below, since different commits can share a version.
+**Install published 2.6.0:** Get the plugin assets from the [v2.6.0 release](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.6.0), check out `v2.6.0` for Claude Code/Codex, or run `dsh plugin --profile desktop add code2kb-dsh@2.6.0` for DSH. To see what the unpinned package name would install, run `npm view code2kb-dsh dist-tags --json`. For unreleased source changes use the exact-commit path below, since different commits can share a version.
 
 For **unreleased extraction instructions**, take a clean checkout of the exact reviewed commit. A candidate can keep the same version and top-level skill file while changing the contracts it loads.
 

@@ -227,3 +227,5 @@ code2kb render-ui-facts --project-root /项目 --module-id example.module
 输出为 `review_candidate`，不修改文件或批准。先核对可读条件、范围、异常及未知，把片段合入既有双版正文，再走 `impact`、实质复核、`confirm-claims`、`prepare --refresh` 和现有审核发布。修改/删除 UI 内容或更名导航目标后要重新检查影响，旧快照不变。旧工具不理解该扩展，启用章节的项目须继续用 2.4+ 维护。
 
 从仓库直接导出[四控件完整夹具](../conformance/ui-behavior/README.md)练习生命周期；[集合范围案例](../conformance/collection-scope/README.md)用既有正文区分筛选、分页、选择、批量与导出，不要求新建集合 schema。两者均为测试样例，不是使用方项目的自动批准手顺。
+
+**复杂规则漏提复核（可选）。** 对计费、分段估算等模块，先从固定源码独立反追结果与分支，封存清单，再用 `code2kb rule-audit` 对照候选正文的算例或盲读结果。[手顺与参数示例](../skills/extract-app-knowledge/references/源码盲盘点.md)。普通预检不变。

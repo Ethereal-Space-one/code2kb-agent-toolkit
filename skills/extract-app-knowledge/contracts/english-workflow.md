@@ -16,6 +16,8 @@ The shared contracts use Chinese text and apply to both output languages. Follow
 
 Load optional extensions only when the task or project configuration calls for them.
 
+For result-changing calculations, write a recomputable rule in the existing engineering topic: applicability, input source and units, ordered plain-text expressions, fallback, a discriminating example and the pinned source. Distinguish original from updated values and per-item rounding from rounding after aggregation. Keep unverified configuration values symbolic; if the implementation is missing, record the gap instead of inventing a formula. Business content keeps the same verified calculation policy without internal evidence. Recompute using inputs not already shown in the example; compare retrieval separately. See [complex rules](../references/复杂规则展开.md).
+
 ## Optional UI behavior evidence
 
 When the task asks about controls, their state meanings or interaction changes, read the [UI behavior contract](../../../docs/ui-behavior-contract.md). From the pinned source, trace visibility, enabled and busy conditions separately, then dynamic labels, event guards, state writes and asynchronous success, failure and retry. Distinguish same-label controls by their page or panel scope. Opening a local dialog is not sending a request; hiding a control is not server authorization; a returned request is not verified persistence. Preserve unknown paths instead of inventing transitions.
@@ -29,3 +31,5 @@ Use the [release contract](release.md). For policy review or independent verific
 ## Optional batch review
 
 For a multi-module handoff, follow the [batch procedure](../references/长任务续跑.md#可选批次方式) and its input-validity rules. For optional retrieval readiness, use the [release and retrieval procedure](../references/发布与维护.md#交稿预检与批次收口).
+
+For high-impact multi-stage calculations only, independently inventory each output-changing write, branch and exit at the pinned source before registering the author’s coverage. Freeze distinguishing inputs, then compare blind candidate readbacks or actual worked examples. Where different inputs can give the same answer, pin the example row and result slot with `example_template`, or use a blind reader for freely worded formulas. [Source-first comparison](../references/源码盲盘点.md) is optional; it is not a general proof of completeness.

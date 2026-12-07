@@ -58,7 +58,7 @@ files require a platform with `fcntl` file locking.
 
 Actions include: `check`, `preflight`, `impact`, `confirm-claims`, `prepare`,
 `approve`, `policy-review`, `publish`, `audit-release`, `analyze-candidates`,
-`evidence-snapshot`, `render-facts`, `preview-upgrade`, `relation-audit`,
+`evidence-snapshot`, `rule-audit` (optional source-first comparison), `render-facts`, `preview-upgrade`, `relation-audit`,
 `retrieval-build`, `retrieval-evaluate`, `evidence-pack`,
 `verifier-calibrate`, and run management actions. Pass `--help` to the
 bundled CLI for details.

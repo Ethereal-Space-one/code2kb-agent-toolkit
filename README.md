@@ -27,7 +27,7 @@ AI 沿代码整理功能、流程、限制和问答；`code2kb` 检查证据记�
 建议使用独立虚拟环境。曾安装旧包的用户，在原环境先执行 `python3 -m pip uninstall code2kb-spec`，避免两个包共用同一命令。
 
 ```bash
-git clone --branch v2.5.1 --depth 1 https://github.com/Ethereal-Space-one/code2kb-agent-toolkit.git
+git clone --branch v2.6.0 --depth 1 https://github.com/Ethereal-Space-one/code2kb-agent-toolkit.git
 cd code2kb-agent-toolkit
 python3 -m venv .venv
 . .venv/bin/activate
@@ -98,17 +98,17 @@ python3 -B examples/create_demo.py
 
 ## 插件安装
 
-可直接按版本安装的是 [v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1)。下表固定使用该正式版本；裸包名与 GitHub 的 Latest 指针可能还在旧版。三种宿主选一种即可：
+请先确认 [v2.6.0](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.6.0) 已正式发布，再按下面的固定版本安装。裸包名与 GitHub 的 Latest 指针可能还在旧版。三种宿主选一种即可：
 
-| 宿主 | 安装 2.5.1 |
+| 宿主 | 安装 2.6.0 |
 | --- | --- |
-| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.5.1`。裸包名跟随 npm 的 `latest`，不一定是这个版本。 |
+| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.6.0`。裸包名跟随 npm 的 `latest`，不一定是这个版本。 |
 | Claude Code | 从上方 Release 下载 Claude ZIP，解压到空目录，用 `claude --plugin-dir <解压目录>` 启动。 |
-| Codex | 按下方快速开始检出 v2.5.1，在仓库根目录运行 `codex plugin marketplace add .` 和 `codex plugin add code2kb@code2kb`。不用下载 Codex ZIP。 |
+| Codex | 按下方快速开始检出 v2.6.0，在仓库根目录运行 `codex plugin marketplace add .` 和 `codex plugin add code2kb@code2kb`。不用下载 Codex ZIP。 |
 
 新开会话，让 Agent 用 Code2KB 盘点一个小模块。插件内置 Skill 和 CLI，运行需要 Git 和 Python 3.9+。未发行的源码改动请使用[指定提交的安装与核对流程](docs/plugin-installation.md)，不要用已发行的包代替。
 
-DSH Web 可使用 `dsh plugin --profile web add code2kb-dsh@2.5.1`。2.5.1 声明的最低 DSH 版本为 0.2.2-rc.1。
+DSH Web 可使用 `dsh plugin --profile web add code2kb-dsh@2.6.0`。2.6.0 声明的最低 DSH 版本为 0.2.2-rc.1。
 
 This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
@@ -262,7 +262,7 @@ code2kb analyze-candidates --project-root /path/to/knowledge-project \
 | 导入检索系统 | [检索契约](docs/retrieval-contract.md) |
 | 判断工具保证到哪里 | [保证范围](docs/assurance-matrix.md) |
 
-当前工程版本：`2.5.1`。 [GitHub Release v2.5.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.5.1) · [npm 安装包 2.5.1](https://www.npmjs.com/package/code2kb-dsh/v/2.5.1) · [改动与兼容说明](docs/2.5.1-release-notes.md)。核对尚未发布的变更时以完整提交号为准，不以 `main` 上的版本号为准。
+当前工程版本：`2.6.0`。 [GitHub Release v2.6.0](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.6.0) · [npm 安装包 2.6.0](https://www.npmjs.com/package/code2kb-dsh/v/2.6.0) · [改动与兼容说明](docs/2.6.0-release-notes.md)。核对尚未发布的变更时以完整提交号为准，不以 `main` 上的版本号为准。
 
 本项目由 Code2KB Spec 更名为 **Code2KB Agent Toolkit**，仓库和 Python 包标识统一为 `code2kb-agent-toolkit`，命令仍为 `code2kb`。
 
