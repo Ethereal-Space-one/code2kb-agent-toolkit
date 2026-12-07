@@ -99,7 +99,24 @@ python3 -B scripts/release_validation.py verify-bundle --bundle-dir "$bundle" --
 | npm | `npm-release` 环境，只有 `id-token: write`；只对固定 npm registry 的 `code2kb-dsh` 上传那一个已校验的 tgz，一次、不执行脚本。创建版号专用 dist-tag，例如 `release-2.5.0`，不改变 `latest`。 | 比较现有版本、`gitHead`、integrity、下载字节、版号标签和当前 `latest`。已完全一致则跳过；缺失、冲突、变动或身份不明不可当已成功。新版本须高于当前 `latest`。这里没有 `npm dist-tag` 操作。 |
 | GitHub Release | 单独的 `contents: write` job，不获 OIDC。再次拒绝既有同标签记录；只创建全新草稿，并只按本次创建响应中的数值 ID 写入与检查。五份文件均上传后，对照资产精确名单、长度、摘要及实际下载字节和审阅正文，才转为正式版；不指定为 GitHub Latest，随后复核公开字节和不可变状态。 | 不接管草稿、不补传历史文件、不覆盖、不删、不移动标签。任一处失败都报告停止；不会把同名草稿或另一次运行的 ID 当作自己的。 |
 
-**使用方注意。** 新版本发布后可按确切版号安装，例：`npm install code2kb-dsh@2.5.0`（仅说明格式，不代表 2.5.0 已存在）。裸包名仍跟随原有 `latest`。如未来需要向前推广，所有者必须**另行批准**，先重新读取当前状态、核对已公开的两个目的地和目标归档，不能回退现有更高版本。本仓库没有增加推广命令、长期认证令牌或 staged-publishing 配置。
+**使用方注意。** 裸包名跟随 npm 的 `latest`，不会自动选择最高版本号；正式发版未完成下述推广前，请按确切版号安装。生产发布工作流仍只写 `release-X.Y.Z`，不移动 `latest`。
+
+### 正式版收尾：推广 npm `latest`
+
+每次正式发版都做以下检查。**推广是单独的维护者操作，不属于生产发布工作流，也不由本手顺自动执行。**
+
+1. 从固定标签核对同一提交的 CI，确认 GitHub 已有正式、非预发布且不可变的 Release，五份附件与原始产物逐一一致。确认 npm 的确切版本、`gitHead`、`release-X.Y.Z` 标签及下载的 DSH 包也与该次产物一致。可用[只读发布回执](evidence-review-receipt.md)核对状态，另实际下载 GitHub 附件核验。
+2. 记录拟推广的确切版号、当前 `latest`、两个公开链接和受影响的自动索引，取得所有者对**该版 npm 标签切换**的明确批准。RC、测试版、发布失败或对账有疑点，一律不动 `latest`。GitHub Latest 是独立设置，本步骤不更改。
+3. 写入前再次读取 `latest`，按正式版语义版本比较：目标等于当前值则不写；目标更低、当前值缺失或不明、核对后发生变动则停止。只有目标是经批准且更高的正式版才执行一次下方命令。不要重新发布归档。
+4. 写入后重新读取 dist-tags，确认 `latest` 为目标版本、`release-X.Y.Z` 未变。若写入响应超时或不明，先只读核对，不盲目重试；记录结果及依赖 `latest` 的市场是否已同步。
+
+```bash
+# 先将 VERSION 设为本次已核验、获批准的确切版号，再执行。
+npm dist-tag add "code2kb-dsh@${VERSION:?set the approved release version}" latest --registry=https://registry.npmjs.org/
+npm view code2kb-dsh dist-tags --json --prefer-online --registry=https://registry.npmjs.org/
+```
+
+此手顺不新增 CI 写权限、长期令牌或自动推广脚本。
 
 ## DSH 社区市场验收
 
