@@ -124,7 +124,7 @@ def reader(root,candidate,out,author_source):
     shutil.copyfile(root/'judge'/'questions.json',out/'questions.json')
     (out/'TASK.txt').write_text(READER,encoding='utf-8')
     with rec.open('x',encoding='utf-8') as f:
-        json.dump({'manifest_sha256':sha(manifest_path),
+        json.dump({'manifest':manifest,
                    'packet':{name:sha(out/name) for name in ['candidate.md','questions.json','TASK.txt']}},f)
 
 def receipt(root,rd):
@@ -132,7 +132,7 @@ def receipt(root,rd):
 
 def verify_reader(root,rd):
     registered=load(receipt(root,rd))
-    if registered.get('manifest_sha256')!=sha(root/'judge'/'manifest.json'):
+    if registered.get('manifest')!=load(root/'judge'/'manifest.json'):
         raise ValueError('reader receipt is unbound or trial manifest changed; do not score')
     digests=registered['packet']
     if any(sha(rd/name)!=digest for name,digest in digests.items()):
