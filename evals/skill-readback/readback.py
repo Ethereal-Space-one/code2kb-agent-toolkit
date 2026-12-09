@@ -101,7 +101,18 @@ def prepare(root,seed):
     dump(judge/'manifest.json',{"revision":revision,"source_sha256":sha(source/'ledger.py'),"seed":seed})
     return revision
 
-def reader(root,candidate,out):
+def reader(root,candidate,out,author_source):
+    # A later prepare can have identical questions/source bytes but a different revision.
+    manifest_path=root/'judge'/'manifest.json'
+    manifest=load(manifest_path)
+    git=['git','-C',str(author_source)]
+    revision=subprocess.check_output(git+['rev-parse','--verify','HEAD'],text=True).strip()
+    if revision!=manifest['revision']:
+        raise ValueError('author source revision differs from trial; do not distribute')
+    digest=manifest['source_sha256']
+    if (sha(author_source/'ledger.py')!=digest or
+            hashlib.sha256(subprocess.check_output(git+['cat-file','blob','HEAD:ledger.py'])).hexdigest()!=digest):
+        raise ValueError('author source bytes differ from trial; do not distribute')
     # No source/answer key, candidate filename, model, arm or orchestration metadata.
     if not candidate.is_file():
         raise ValueError('candidate not found')
@@ -113,13 +124,17 @@ def reader(root,candidate,out):
     shutil.copyfile(root/'judge'/'questions.json',out/'questions.json')
     (out/'TASK.txt').write_text(READER,encoding='utf-8')
     with rec.open('x',encoding='utf-8') as f:
-        json.dump({name:sha(out/name) for name in ['candidate.md','questions.json','TASK.txt']},f)
+        json.dump({'manifest_sha256':sha(manifest_path),
+                   'packet':{name:sha(out/name) for name in ['candidate.md','questions.json','TASK.txt']}},f)
 
 def receipt(root,rd):
     return root/'judge'/'packets'/(hashlib.sha256(rd.name.encode()).hexdigest()+'.json')
 
 def verify_reader(root,rd):
-    digests=load(receipt(root,rd))
+    registered=load(receipt(root,rd))
+    if registered.get('manifest_sha256')!=sha(root/'judge'/'manifest.json'):
+        raise ValueError('reader receipt is unbound or trial manifest changed; do not score')
+    digests=registered['packet']
     if any(sha(rd/name)!=digest for name,digest in digests.items()):
         raise ValueError('reader packet changed after distribution; do not score')
     if digests['questions.json']!=sha(root/'judge'/'questions.json'):
@@ -158,12 +173,13 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__); sub=ap.add_subparsers(dest='cmd',required=True)
     p=sub.add_parser('prepare'); p.add_argument('root',type=Path); p.add_argument('--seed',type=int)
     p=sub.add_parser('reader'); p.add_argument('root',type=Path); p.add_argument('candidate',type=Path); p.add_argument('out',type=Path)
+    p.add_argument('--author-source',type=Path,required=True,help='actual source checkout supplied to this author')
     p=sub.add_parser('score'); p.add_argument('root',type=Path); p.add_argument('reader_dir',type=Path); p.add_argument('answers',type=Path)
     args=ap.parse_args()
     if args.cmd=='prepare':
         print(prepare(args.root,args.seed if args.seed is not None else secrets.randbits(48)))
     elif args.cmd=='reader':
-        reader(args.root,args.candidate,args.out)
+        reader(args.root,args.candidate,args.out,args.author_source)
     else:
         verify_reader(args.root,args.reader_dir)
         print(json.dumps(score(load(args.root/'judge'/'key.json'),load(args.answers),

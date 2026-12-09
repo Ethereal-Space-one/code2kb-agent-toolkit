@@ -58,7 +58,7 @@ class ReadbackTest(unittest.TestCase):
             t=Path(tmp); run=t/'fixture'; rd=t/'reader'
             readback.prepare(run,17)
             doc=t/'candidate.md'; doc.write_text('Evidence.',encoding='utf-8')
-            readback.reader(run,doc,rd)
+            readback.reader(run,doc,rd,run/'author'/'source')
             key=readback.load(run/'judge'/'key.json')
             fee=str(key['fee-split']['value'])
             prefix='[{"id":"fee-split","status":"answer","quote":"Evidence.","value":'
@@ -99,16 +99,45 @@ class ReadbackTest(unittest.TestCase):
             self.assertEqual({'TASK.txt','source'},{p.name for p in (run/'author').iterdir()})
             self.assertNotIn('questions.json',(run/'author'/'TASK.txt').read_text())
             c=t/'variant-name.md'; c.write_text('No claim')
-            subprocess.run(cli+['reader',str(run),str(c),str(rd)],check=True)
+            subprocess.run(cli+['reader',str(run),str(c),str(rd),'--author-source',str(repo)],check=True)
             self.assertEqual({'candidate.md','TASK.txt','questions.json'},{p.name for p in rd.iterdir()})
             self.assertTrue(all(set(q)=={'id','question'} for q in readback.load(rd/'questions.json')))
             answers=t/'answers.json'; answers.write_text('[]')
             result=json.loads(subprocess.check_output(cli+['score',str(run),str(rd),str(answers)]))
             self.assertEqual(0,result['value_correct'])
             self.assertTrue(result['requires_human_evidence_review'])
-            with self.assertRaises(FileExistsError): readback.reader(run,c,rd)
+            with self.assertRaises(FileExistsError): readback.reader(run,c,rd,repo)
             (rd/'candidate.md').write_text('Modified after grading began')
             with self.assertRaises(ValueError): readback.verify_reader(run,rd)
+
+    def test_bind_actual_author_checkout_before_distribution_and_scoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); run=root/'trial'; source=run/'author'/'source'
+            rev=readback.prepare(run,9); candidate=root/'candidate.md'; candidate.write_text('Report.')
+            clone=root/'author-copy'
+            subprocess.run(['git','clone','--quiet',str(source),str(clone)],check=True)
+            readback.reader(run,candidate,root/'valid-reader',clone)
+            subprocess.run(['git','-C',str(clone),'-c','user.name=Test','-c','user.email=test@example.invalid',
+                            '-c','commit.gpgsign=false','commit','--allow-empty','-qm','Same source bytes'],check=True)
+            with self.assertRaisesRegex(ValueError,'revision differs'):
+                readback.reader(run,candidate,root/'wrong-reader',clone)
+            self.assertFalse((root/'wrong-reader').exists())
+            subprocess.run(['git','-C',str(clone),'checkout','-q','--detach',rev],check=True)
+            (clone/'ledger.py').write_text('# modified working source')
+            with self.assertRaisesRegex(ValueError,'bytes differ'):
+                readback.reader(run,candidate,root/'dirty-reader',clone)
+            self.assertFalse((root/'dirty-reader').exists())
+            rd=root/'valid-reader'
+            readback.verify_reader(run,rd)
+            rec=readback.receipt(run,rd); saved=readback.load(rec)
+            readback.dump(rec,saved['packet'])  # Legacy receipts never checked the author's source.
+            with self.assertRaisesRegex(ValueError,'unbound'):
+                readback.verify_reader(run,rd)
+            readback.dump(rec,saved)
+            path=run/'judge'/'manifest.json'; data=readback.load(path); data['revision']='different'
+            readback.dump(path,data)
+            with self.assertRaisesRegex(ValueError,'manifest changed'):
+                readback.verify_reader(run,rd)
 
     def test_source_commit_reproducible_with_unrelated_git_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
