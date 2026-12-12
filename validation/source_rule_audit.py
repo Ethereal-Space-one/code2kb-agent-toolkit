@@ -52,6 +52,61 @@ def example_parts(template, key):
     return left, right
 
 
+def support_roles(rule):
+    """Only explicitly named source lines are mandatory; other context may be broad."""
+    roles = {}
+    for role, item in indexed(rule["support"]).items():
+        fields(item, "id anchor")
+        anchor = text(item["anchor"])
+        _, _, start, end = parse_anchor(anchor)
+        if start != end or anchor not in rule["anchors"]:
+            raise ValueError(f"{rule['id']}/{role}: support must pinpoint an inventoried source line")
+        roles[role] = anchor
+    if rule["anchors"][0] not in roles.values():
+        raise ValueError(f"{rule['id']}: support must include the decisive source line")
+    return roles
+
+
+def check_support(rule, answer, doc, facts, used_spans):
+    """Check locations, not the meaning of the quoted text. Never execute a formula."""
+    key = rule["id"]
+    roles = support_roles(rule)
+    cited = indexed(answer["support"])
+    if roles.keys() != cited.keys():
+        raise ValueError(f"{key}: field evidence differs; missing={sorted(roles.keys() - cited.keys())}, "
+                         f"extra={sorted(cited.keys() - roles.keys())}")
+    positions = []
+    spans = used_spans.setdefault(answer["file"], [])
+    reader_bound = rule["check"] != "reader"
+    for role, anchor in roles.items():
+        item = cited[role]
+        fields(item, "id fact_id quote")
+        fact_id = text(item["fact_id"])
+        fact = facts.get(fact_id)
+        if (not fact or answer["file"] not in fact["files"] or parse_anchor(anchor) not in fact["anchors"]
+                or (anchor == rule["anchors"][0] and fact_id != answer["fact_id"])):
+            raise ValueError(f"{key}/{role}: missing field evidence in the specified fact and file")
+        quote = text(item["quote"])
+        start = doc.body.find(quote)
+        if start < 0 or doc.body.find(quote, start + 1) >= 0:
+            raise ValueError(f"{key}/{role}: field quote missing or ambiguous in the candidate body")
+        end = start + len(quote)
+        obligation = (rule["field"], role, parse_anchor(anchor))
+        # A repeated input can use the same field/role/source proof. Different
+        # obligations cannot borrow one span, even by cropping its edges.
+        if any(start < b and a < end and owner != obligation for a, b, owner in spans):
+            raise ValueError(f"{key}/{role}: overlapping field evidence; cite distinct supporting text")
+        spans.append((start, end, obligation))
+        if anchor == rule["anchors"][0] and quote == answer.get("quote"):
+            reader_bound = True
+        positions.append({"id": role, "fact_id": fact_id, "anchor": anchor,
+                          "start": start, "end": end})
+    if not reader_bound:
+        raise ValueError(f"{key}: reader quote must match a decisive field quote")
+    return {"id": key, "field": rule["field"], "file": answer["file"],
+            "body_sha256": answer["body_sha256"], "positions": positions}
+
+
 def freeze(inventory, module_id, repositories):
     fields(inventory, "module_id entry rules unknowns")
     if inventory["module_id"] != module_id:
@@ -65,7 +120,7 @@ def freeze(inventory, module_id, repositories):
     questions = []
     for key, row in rules.items():
         keys = "id field rule anchors question expected check"
-        fields(row, keys + (" example_template" if "example_template" in row else ""))
+        fields(row, keys + "".join(" " + k for k in ("example_template", "support") if k in row))
         if "example_template" in row:
             if row["check"] != "example":
                 raise ValueError(f"{key}: only literal examples accept an example_template")
@@ -81,7 +136,10 @@ def freeze(inventory, module_id, repositories):
         for anchor in anchors:
             if text(anchor) not in pins:
                 pins[anchor] = snapshot(anchor, repositories)
-        questions.append({"id": key, "field": row["field"], "question": row["question"], "check": row["check"]})
+        question = {"id": key, "field": row["field"], "question": row["question"], "check": row["check"]}
+        if "support" in row:
+            question["support_ids"] = list(support_roles(row))
+        questions.append(question)
     return {"inventory_sha256": fingerprint({"inventory": inventory, "pinned_sources": pins}),
             "method": "reviewer-enumerated source; not automatic branch discovery",
             "questions": questions, "unresolved_count": len(unknowns)}
@@ -100,6 +158,8 @@ def reconcile(inventory, frozen, expected_digest, readback, docs, facts):
     if frozen["unresolved_count"]:
         raise ValueError("source chain is incomplete; retain unknowns, do not declare complete")
     used_slots = {}
+    used_spans = {}
+    evidence = []
     for key, answer in answers.items():
         example = rules[key]["check"] == "example"
         pinned_template = rules[key].get("example_template")
@@ -108,7 +168,8 @@ def reconcile(inventory, frozen, expected_digest, readback, docs, facts):
             keys += " quote observed"
         elif pinned_template is None or "line_template" in answer:
             keys += " line_template"
-        fields(answer, keys)
+        needs_support = "support" in rules[key]
+        fields(answer, keys + (" support" if needs_support else ""))
         for prop in keys.split():
             text(answer[prop])
         fact = facts.get(answer["fact_id"])
@@ -133,20 +194,27 @@ def reconcile(inventory, frozen, expected_digest, readback, docs, facts):
                 raise ValueError(f"{key}: example missing or ambiguous in the actual candidate")
             n, line = hits[0]
             end = len(line) - len(right)
-            slot = (answer["file"], n, len(left), end)
+            # Use the same whitespace boundary for identity as for value comparison.
+            # Moving padding into the placeholder cannot create a second result.
+            observed = line[len(left):end]
+            slot = (answer["file"], n, end - len(observed.lstrip()), len(left) + len(observed.rstrip()))
             # Distinct rules may intentionally share one worked result, but that
             # decision must be made by the source reviewer, not after seeing it.
             if slot in used_slots and not (pinned_template and used_slots[slot] == pinned_template):
                 raise ValueError(f"{key}: multiple rules reuse one result; freeze the shared case explicitly or use distinct examples")
             used_slots[slot] = pinned_template
-            observed = line[len(left):end]
         else:
             if answer["quote"] not in doc.body:
                 raise ValueError(f"{key}: quoted basis missing from the candidate body")
             observed = answer["observed"]
         if observed.strip() != rules[key]["expected"].strip():
             raise ValueError(f"{key}: candidate/readback differs from the independent source answer")
-    return {"status": "compared", "rules_compared": len(rules),
+        if needs_support:
+            evidence.append(check_support(rules[key], answer, doc, facts, used_spans))
+    report = {"status": "compared", "rules_compared": len(rules),
             "literal_examples_compared": sum(r["check"] == "example" for r in rules.values()),
             "source_bound_examples": sum("example_template" in r for r in rules.values()),
             "inventory_sha256": expected_digest, "semantic_completeness_proven": False}
+    if evidence:
+        report["field_evidence"] = evidence
+    return report
