@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-import re
 from urllib.parse import unquote
 
 try:
-    from .retrieval_model import AUDIENCES, RetrievalError, contained_file, digest, inventory, json_bytes, markdown_destination, read_unit, strict_json, SHA
+    from .retrieval_model import AUDIENCES, LITERAL_OR_LINK, RetrievalError, contained_file, digest, inventory, json_bytes, markdown_destination, read_unit, strict_json, SHA
 except ImportError:
-    from retrieval_model import AUDIENCES, RetrievalError, contained_file, digest, inventory, json_bytes, markdown_destination, read_unit, strict_json, SHA
+    from retrieval_model import AUDIENCES, LITERAL_OR_LINK, RetrievalError, contained_file, digest, inventory, json_bytes, markdown_destination, read_unit, strict_json, SHA
 
 
 MANIFEST_FIELDS = {
@@ -18,7 +17,6 @@ MANIFEST_FIELDS = {
     "profile", "views", "units", "duplicates", "evaluation", "gate_status",
     "duplicate_candidates", "route_index",
 }
-LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 
 
 def audit_in_release(release_root: Path, release_id: str, *, require_ready: bool = True) -> dict:
@@ -71,8 +69,10 @@ def audit_in_release(release_root: Path, release_id: str, *, require_ready: bool
         base_files = registry["views"][entry["audience"]]["files"]
         if any(source not in base_files for source in entry["source_documents"]):
             raise RetrievalError("检索单元出处不在基础发布中")
-        for raw_target in LINK.findall(body):
-            target = markdown_destination(raw_target)
+        for match in LITERAL_OR_LINK.finditer(body):
+            if not match["target"]:
+                continue  # literal
+            target = markdown_destination(match["target"])
             if not target or target.startswith(("#", "http://", "https://", "mailto:")):
                 continue
             local = unquote(target.split("#", 1)[0])

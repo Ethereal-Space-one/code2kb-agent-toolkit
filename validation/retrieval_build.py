@@ -13,10 +13,10 @@ from urllib.parse import unquote
 
 try:
     from . import content_language
-    from .retrieval_model import AUDIENCES, SCHEMA, RetrievalError, digest, inventory, json_bytes, markdown_destination, read_unit, render_unit, strict_json
+    from .retrieval_model import AUDIENCES, LITERAL_OR_LINK, SCHEMA, RetrievalError, digest, inventory, json_bytes, markdown_destination, read_unit, render_unit, source_dependent, strict_json
 except ImportError:
     import content_language
-    from retrieval_model import AUDIENCES, SCHEMA, RetrievalError, digest, inventory, json_bytes, markdown_destination, read_unit, render_unit, strict_json
+    from retrieval_model import AUDIENCES, LITERAL_OR_LINK, SCHEMA, RetrievalError, digest, inventory, json_bytes, markdown_destination, read_unit, render_unit, source_dependent, strict_json
 
 
 SOURCE_ORDER = {
@@ -71,7 +71,6 @@ def metadata_candidates(docs) -> dict[str, str]:
 HEADING = re.compile(r"(?m)^#{2,4}\s+(.+?)\s*$")
 FIRST_HEADING = re.compile(r"(?m)^#\s+(.+?)\s*$")
 FACT = re.compile(r"(?<![\w.-])(?:F-[0-9]+[a-z]?|FACT-[0-9]+)(?![\w-])")
-LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)]+)\)")
 GENERIC_TITLES = {"说明", "概述", "适用条件", "已确认的适用条件", "主流程", "分支与失败", "回答边界", "尚不能确定的结果", "平台与角色差异"}
 SHARED_CONTEXT_TITLES = {"适用条件", "已确认的适用条件", "回答边界", "尚不能确定的结果"}
 
@@ -171,9 +170,15 @@ def clean_title(title: str) -> str:
     return re.sub(r"[\r\n|]", " ", title).strip()[:160]
 
 
-def rewrite_links(content: str, source: Path, destination: Path) -> str:
+def prepare_content(content: str, source: Path, unit_dir: Path) -> tuple[str, Path | None]:
+    """Rewrite links before comparing sections. Keep ambiguous markup local to its source."""
+    unresolved = False
+
     def rewrite(match):
-        target = markdown_destination(match[2])
+        nonlocal unresolved
+        if not match["target"]:
+            return match[0]  # literal
+        target = markdown_destination(match["target"])
         if not target or target.startswith(("http://", "https://", "mailto:")):
             return match[0]
         filename, separator, fragment = target.partition("#")
@@ -181,13 +186,16 @@ def rewrite_links(content: str, source: Path, destination: Path) -> str:
         if filename:
             source_target = (source.parent / unquote(filename)).resolve()
             if not source_target.is_file():
+                unresolved = True
                 return match[0]
-        relative = os.path.relpath(source_target, destination.parent).replace(os.sep, "/")
+        relative = os.path.relpath(source_target, unit_dir).replace(os.sep, "/")
         rewritten = relative + separator + fragment
-        if match[2].lstrip().startswith("<"):
+        if match["target"].lstrip().startswith("<"):
             rewritten = f"<{rewritten}>"
-        return f"[{match[1]}]({rewritten})"
-    return LINK.sub(rewrite, content)
+        return f"[{match['label']}]({rewritten})"
+
+    rewritten = LITERAL_OR_LINK.sub(rewrite, content)
+    return rewritten, source if unresolved or source_dependent(rewritten) else None
 
 
 def source_meta(path: Path) -> tuple[dict[str, str], str]:
@@ -255,42 +263,41 @@ def build_in_release(release_root: Path, release_id: str, profile: str, generate
                 module_id = meta.get("module_id", "")
                 if not module_id:
                     raise RetrievalError(f"发布正文缺少 module_id：{source}")
-                module_title = clean_title(readable_module_title(body, filename))
+                module_name = readable_module_title(body, filename)
+                module_title = clean_title(module_name)
+                source_local = source.relative_to(source_root).as_posix()
                 for raw_title, content, source_headings in index_sections(body, filename):
                     title = clean_title(raw_title)
                     if title in GENERIC_TITLES or title.casefold() in content_language.GENERIC_EN:
                         title = clean_title(f"{module_title} · {title}")
                     if not title:
                         continue
-                    source_local = source.relative_to(source_root).as_posix()
-                    normalized = re.sub(r"\s+", "", content)
-                    if normalized in seen:
-                        original = seen[normalized]
-                        old_meta, old_body = read_unit(original["path"])
-                        old_headings = old_meta["source_headings"].split(" | ")
-                        new_source = source_local not in original["entry"]["source_documents"]
-                        new_heading = any(heading not in old_headings for heading in source_headings)
+                    rewritten, source_scope = prepare_content(content, source, target_root / module_dir)
+                    # Use untruncated headings and exact text: whitespace can be data,
+                    # and identical Markdown can resolve to different evidence.
+                    context = (module_id, language, module_name, raw_title, tuple(source_headings), source_scope)
+                    key = (context, rewritten)
+                    if key in seen:
+                        original = seen[key]
                         if source_local not in original["entry"]["source_documents"]:
+                            old_meta, old_body = read_unit(original["path"])
                             original["entry"]["source_documents"].append(source_local)
-                        if new_source or new_heading:
                             old_meta["source_documents"] = " | ".join(original["entry"]["source_documents"])
-                            old_meta["source_headings"] = " | ".join(dict.fromkeys(old_headings + source_headings))
                             old_body = old_body.rstrip() + f"\n- {source_local} · {' | '.join(source_headings)}\n"
                             original["path"].write_bytes(render_unit(old_meta, old_body))
                         duplicates.append({"audience": audience, "module_id": module_id, "source": source_local, "same_as": original["source"]})
                         continue
-                    if (raw_title in GENERIC_TITLES or raw_title.casefold() in content_language.GENERIC_EN) and title in generic_units:
-                        original = generic_units[title]
+                    if context in generic_units:
+                        original = generic_units[context]
                         destination = original["path"]
-                        rewritten = rewrite_links(content, source, destination)
                         old_meta, old_body = read_unit(destination)
                         before, marker, references = content_language.split_sources(old_body)
                         addition = f"\n### {content_language.label(source.stem, language)} · {raw_title}\n\n{rewritten}\n"
                         old_body = before + addition + marker + references
                         old_body = old_body.rstrip() + f"\n- {source_local} · {' | '.join(source_headings)}\n"
-                        original["entry"]["source_documents"].append(source_local)
-                        old_meta["source_documents"] = " | ".join(original["entry"]["source_documents"])
-                        old_meta["source_headings"] += " | " + " | ".join(source_headings)
+                        if source_local not in original["entry"]["source_documents"]:
+                            original["entry"]["source_documents"].append(source_local)
+                            old_meta["source_documents"] = " | ".join(original["entry"]["source_documents"])
                         if audience == "engineering":
                             facts = sorted((set(old_meta["fact_ids"].split(",")) | set(FACT.findall(content))) - {""})
                             old_meta["fact_ids"] = ",".join(facts)
@@ -299,7 +306,7 @@ def build_in_release(release_root: Path, release_id: str, profile: str, generate
                             business_scanner(old_body, str(destination))
                         destination.write_bytes(render_unit(old_meta, old_body))
                         read_unit(destination)
-                        seen[normalized] = original
+                        seen[key] = {**original, "source": source_local}
                         continue
                     identity = (filename, title)
                     identities[identity] += 1
@@ -307,7 +314,6 @@ def build_in_release(release_root: Path, release_id: str, profile: str, generate
                     local_unit = f"{module_dir}/{unit_id}.md"
                     destination = target_root / local_unit
                     destination.parent.mkdir(parents=True, exist_ok=True)
-                    rewritten = rewrite_links(content, source, destination)
                     module_label = content_language.choose(language, "模块：", "Module: ")
                     boundary_title = content_language.choose(language, "## 结论与边界", "## Conclusions and boundaries")
                     body_text = f"# {title}\n\n{module_label}{module_title}\n\n{boundary_title}\n\n{rewritten}\n\n{content_language.SOURCES[language]}\n\n- {source_local} · {' | '.join(source_headings)}\n"
@@ -326,9 +332,9 @@ def build_in_release(release_root: Path, release_id: str, profile: str, generate
                     read_unit(destination)
                     item = {"unit_id": unit_id, "module_id": module_id, "audience": audience, "path": f"发布/检索版/{'业务' if audience == 'business' else '研发'}/{local_unit}", "topic": title, "source_documents": [source_local]}
                     units.append(item)
-                    seen[normalized] = {"source": source_local, "entry": item, "path": destination}
+                    seen[key] = {"source": source_local, "entry": item, "path": destination}
                     if raw_title in GENERIC_TITLES or raw_title.casefold() in content_language.GENERIC_EN:
-                        generic_units[title] = seen[normalized]
+                        generic_units[context] = seen[key]
     if not any(item["audience"] == "business" for item in units):
         raise RetrievalError("基础发布没有可生成的业务检索单元")
     candidates = []

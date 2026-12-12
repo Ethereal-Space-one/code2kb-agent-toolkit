@@ -57,6 +57,33 @@ def markdown_destination(raw: str) -> str:
     return target
 
 
+# Scan literal Markdown before links. Code examples may contain comparisons,
+# ranges or even link syntax; none of those should acquire a file dependency.
+LITERAL_OR_LINK = re.compile(
+    r"(?m)^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n(?s:.*?)^ {0,3}(?P=fence)[ \t]*$"
+    r"|(?<![`\\])(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)"
+    r"|(?<!!)\[(?P<label>[^\]]+)\]\((?P<target>[^)]+)\)"
+)
+
+DEPENDENT_MARKER = re.compile(r"\[|<[!?/a-zA-Z]")
+
+
+def source_dependent(text: str) -> bool:
+    """Only canonical published paths and supported absolute links stand alone."""
+    def consume(match):
+        if not match["target"]:
+            return ""  # literal
+        if DEPENDENT_MARKER.search(match["label"]):
+            return match[0]
+        target = markdown_destination(match["target"])
+        if target.startswith(("http://", "https://", "mailto:")) or re.match(r"^(?:\.\./)+(?:业务版|研发版)/", target):
+            return ""
+        return match[0]
+
+    residual = LITERAL_OR_LINK.sub(consume, text)
+    return DEPENDENT_MARKER.search(residual) is not None
+
+
 def safe_relative(value: str) -> bool:
     if not isinstance(value, str) or not value or "\\" in value:
         return False

@@ -9,10 +9,10 @@ import re
 
 try:
     from . import content_language
-    from .retrieval_model import RetrievalError, digest, json_bytes, read_unit, strict_json
+    from .retrieval_model import RetrievalError, digest, json_bytes, read_unit, source_dependent, strict_json
 except ImportError:
     import content_language
-    from retrieval_model import RetrievalError, digest, json_bytes, read_unit, strict_json
+    from retrieval_model import RetrievalError, digest, json_bytes, read_unit, source_dependent, strict_json
 
 
 def tokens(text: str) -> Counter:
@@ -78,6 +78,15 @@ def load_units(release_root: Path, manifest: dict) -> dict[str, dict]:
     return units
 
 
+def evidence_key(unit: dict) -> tuple:
+    """Compare actual answers, not whitespace-stripped approximations."""
+    meta = unit["meta"]
+    text = content_language.split_sources(unit["body"])[0]
+    # The rendered unit alone cannot disambiguate all original link targets.
+    source = meta["source_documents"] if source_dependent(text) else None
+    return meta["audience"], meta["module_id"], meta.get("source_headings"), text, source
+
+
 def evaluate_data(suite: dict, units: dict[str, dict], external: dict | None, corpus_sha256: str,
                   release_id: str | None = None, *, all_external_candidates: bool = False) -> dict:
     if not units:
@@ -125,8 +134,7 @@ def evaluate_data(suite: dict, units: dict[str, dict], external: dict | None, co
         unknown = [phrase for phrase in case["required_unknown_phrases"] if phrase not in text]
         forbidden = [phrase for phrase in case["forbidden_phrases"] if phrase in all_text]
         leakage = [unit_id for unit_id in result_ids if audience == "business" and units[unit_id]["meta"]["audience"] != "business"]
-        hashes = [digest(re.sub(r"\s+", "", content_language.split_sources(unit["body"])[0]).encode("utf-8")) for unit in selected]
-        duplicate_hits = len(hashes) - len(set(hashes))
+        duplicate_hits = len(selected) - len({evidence_key(unit) for unit in selected})
         passed = (not missing_modules and not missing_units and not required and not unknown
                   and not forbidden and not leakage and duplicate_hits == 0 and corpus_identity_correct)
         rows.append({

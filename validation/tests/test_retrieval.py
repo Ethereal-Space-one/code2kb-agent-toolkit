@@ -12,7 +12,7 @@ import test_knowledge as fixtures
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import knowledge as core
 from retrieval_evaluate import evaluate_data, load_suite
-from retrieval_build import build_in_release, coverage_report, index_sections, metadata_candidates
+from retrieval_build import build_in_release, coverage_report, index_sections, metadata_candidates, prepare_content
 from retrieval_model import RetrievalError, digest, json_bytes, read_unit
 from retrieval_profile import compare
 from retrieval_query import source_locations
@@ -48,6 +48,109 @@ class RetrievalTests(unittest.TestCase):
         result = self.fixture.run_cli("retrieval-build", "--release-id", "retrieval-test")
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.project / "发布"
+
+    def test_exact_retrieval_preserves_values_link_targets_and_sources(self):
+        from urllib.parse import unquote
+
+        files = (("技术实现.md", "两天", "A B"), ("接口与调用.md", "七天", "AB"))
+        for filename, days, code in files:
+            path = self.fixture.module / filename
+            prefix = "./" if days == "两天" else ""
+            fixtures.write(path, path.read_text(encoding="utf-8") +
+                           f"\n## 门店编码\n\n固定编号为 `{code}`。\n\n"
+                           "## 核销方式\n\n查看[具体时限](#具体时限)。\n\n"
+                           f"## 具体时限\n\n{days}。\n\n"
+                           "## 预约规则\n\n无需预约。\n\n"
+                           "## 统一算式\n\n`[1, 5]` 与 `[示例](技术实现.md#具体时限)`。\n\n"
+                           f"## 统一说明\n\n[同一依据]({prefix}技术实现.md#具体时限)。\n")
+        path = self.fixture.module / "方法与源码.md"
+        fixtures.write(path, path.read_text(encoding="utf-8") +
+                       "\n## 门店甲的固定代码\n\n逐字使用 `A B`。\n\n## 门店乙的固定代码\n\n逐字使用 `AB`。\n")
+        fixtures.finalize_fixture(self.project, "example.order.query")
+        self.publish()
+        self.build()
+        for args in (("audit-release",),
+                     ("retrieval-evaluate", "--release-id", "retrieval-test", "--suite", str(self.suite_path)),
+                     ("retrieval-audit", "--release-id", "retrieval-test")):
+            result = self.fixture.run_cli(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        def query(topic):
+            result = self.fixture.run_cli("retrieval-query", "--audience", "engineering", "--query", topic)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            hits = json.loads(result.stdout)["hits"]
+            self.assertEqual(hits[0]["topic"], topic)
+            return [hit for hit in hits if hit["topic"] == topic]
+
+        directory = "发布/研发版/订单/订单查询/"
+        for store, code in (("甲", "A B"), ("乙", "AB")):
+            with self.subTest(store=store):
+                topic = f"门店{store}的固定代码"
+                hit, = query(topic)
+                self.assertIn(f"逐字使用 `{code}`。", hit["text"])
+                self.assertEqual(unquote(hit["source_locations"][0]["href"]), directory + "方法与源码.md#" + topic)
+        for topic in ("门店编码", "核销方式"):
+            with self.subTest(topic=topic):
+                hits = query(topic)
+                self.assertCountEqual([h["source_paths"] for h in hits], [[directory + name] for name, _, _ in files])
+                for name, days, code in files:
+                    hit = next(h for h in hits if h["source_paths"] == [directory + name])
+                    self.assertEqual(unquote(hit["source_locations"][0]["href"]), directory + name + "#" + topic)
+                    if topic == "门店编码":
+                        self.assertIn(f"固定编号为 `{code}`。", hit["text"])
+                    else:
+                        link = hit["text"].split("[具体时限](")[1].split(")")[0]
+                        target, anchor = link.split("#")
+                        path = (self.project / hit["unit_path"]).parent / target
+                        self.assertEqual(path.resolve(), self.project.resolve() / directory / name)
+                        self.assertIn(f"## {anchor}\n\n{days}。", path.read_text(encoding="utf-8"))
+        for topic, answer in (("预约规则", "无需预约。"), ("统一算式", "`[1, 5]` 与 `[示例](技术实现.md#具体时限)`。"),
+                              ("统一说明", "技术实现.md#具体时限")):
+            with self.subTest(topic=topic):
+                hit, = query(topic)
+                self.assertEqual(hit["text"].count(answer), 1)
+                self.assertEqual(hit["source_paths"], [directory + name for name, _, _ in files])
+
+    def test_evaluation_distinguishes_literals_but_still_fails_exact_duplicates(self):
+        root = Path(__file__).resolve().parents[2] / "conformance/retrieval/units/business-order.md"
+        meta, body = read_unit(root)
+        check = suite(required=[])
+        check["cases"][0].update(query="code", expected_module_ids=[meta["module_id"]])
+        for other, duplicates in (("AB", 0), ("A B", 1)):
+            with self.subTest(other=other):
+                units = {
+                    key: {"meta": dict(meta, unit_id=key, source_documents=key + ".md"),
+                          "body": f"code: `{value}` `x < 5` `[1, 5]` [同址](../../../业务版/说明.md)\n" + body}
+                    for key, value in (("first", "A B"), ("second", other))
+                }
+                row = evaluate_data(check, units, None, "sample")["cases"][0]
+                self.assertEqual(row["duplicate_hits"], duplicates)
+                self.assertEqual(row["passed"], not duplicates)
+
+    def test_ambiguous_links_are_not_shared_between_sources(self):
+        for content in ("[参考](missing.md)", "[参考][说明]", "[参考]", "![图](图.png)",
+                        '<a href="#说明">参考</a>', '<img src="图.png">', "[参考](<>)"):
+            with self.subTest(content=content):
+                for name in ("技术实现.md", "接口与调用.md"):
+                    source = self.fixture.module / name
+                    self.assertEqual(prepare_content(content, source, self.project), (content, source))
+
+    def test_link_syntax_in_code_is_literal(self):
+        source = self.fixture.module / "技术实现.md"
+        for content in ("`x < 5`", "`[1, 5]`", "`[示例](#说明)`", "```md\n[示例](#说明)\n```", "~~~\nx < 5\n~~~"):
+            self.assertEqual(prepare_content(content, source, self.project), (content, None))
+
+    def test_link_labels_and_titles_survive_target_normalization(self):
+        source = self.fixture.module / "技术实现.md"
+        for title in ("甲", "乙"):
+            content = f'[额度 < 100](./技术实现.md#说明 "{title}")'
+            release = self.project / "发布"
+            published = release / "研发版" / source.name
+            fixtures.write(published, "## 说明")
+            rewritten, scope = prepare_content(content, published, release / "检索版/研发")
+            self.assertIsNone(scope)
+            self.assertIn("[额度 < 100](", rewritten)
+            self.assertTrue(rewritten.endswith(f'技术实现.md#说明 "{title}")'))
 
     def test_angle_bracket_link_survives_publication_and_retrieval(self):
         overview = self.fixture.module / "模块概览.md"
@@ -605,7 +708,9 @@ class RetrievalTests(unittest.TestCase):
             self.assertIn("回答边界", flow_meta["source_headings"])
             self.assertIn("业务版/订单/订单查询/业务流程.md#适用条件", flow_body)
             self.assertIn("订单查询 · 说明", units)
-            self.assertIn("重复回答", units["订单查询 · 说明"][0]["source_headings"])
+            self.assertEqual(units["订单查询 · 说明"][0]["source_headings"], "说明")
+            self.assertEqual(units["重复回答"][0]["source_headings"], "重复回答")
+            self.assertIn("用户可查看订单。", units["重复回答"][1])
             self.assertIn("模块：订单查询", units["订单查询 · 说明"][1])
             report = coverage_report(registry, built, release)
             self.assertEqual(report["conservative_groups"], [{
