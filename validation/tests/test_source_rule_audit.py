@@ -268,3 +268,114 @@ class RuleAuditTests(unittest.TestCase):
         self.inv["unknowns"]=["remote dispatch not available"]
         self.pin=self.run_audit()["inventory_sha256"]
         self.run_audit(True,"source chain is incomplete")
+
+    def test_one_result_cannot_be_split_by_moving_padding(self):
+        answers = {a["id"]: a for a in self.card["answers"]}
+        self.file.write_text(self.file.read_text() + "Same result:\t  8　 kg\n")
+        answers["upper"]["line_template"] = "Same result:\t  {answer}　 kg"
+        answers["keep"]["line_template"] = "Same result:{answer}kg"
+        self.run_audit(True, "multiple rules reuse one result")
+        # Both map to the same literal, but only the source reviewer can approve sharing.
+        for rule in self.inv["rules"]:
+            if rule["id"] in {"upper", "keep"}:
+                rule["example_template"] = answers[rule["id"]]["line_template"]
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.run_audit(True, "multiple rules reuse one result")
+
+    def attach_estimate_support(self, key="estimate"):
+        rule = next(r for r in self.inv["rules"] if r["id"] == key)
+        answer = next(a for a in self.card["answers"] if a["id"] == key)
+        # The estimate is computed at line 19, before writing the new upper at 20.
+        rule["anchors"].append("backend:fictional.py:20")
+        rule["support"] = [
+            {"id": "formula", "anchor": "backend:fictional.py:19"},
+            {"id": "order", "anchor": "backend:fictional.py:20"},
+        ]
+        answer["support"] = [
+            {"id": "order", "fact_id": "FACT-004", "quote": "written after the estimate"},
+            {"id": "formula", "fact_id": "FACT-003", "quote": ESTIMATE},
+        ]
+        return rule, answer
+
+    def test_field_evidence_is_opt_in_and_does_not_disclose_the_answer_key(self):
+        self.assertNotIn("field_evidence", self.run_audit(True))
+        rule, answer = self.attach_estimate_support("estimate-reading")
+        self.run_audit(True, "inventory or configured commit changed")
+        frozen = self.run_audit()
+        question = next(q for q in frozen["questions"] if q["id"] == "estimate-reading")
+        self.assertEqual(question["support_ids"], ["formula", "order"])
+        self.assertNotIn("backend:", json.dumps(question))
+        self.assertNotIn(rule["expected"], json.dumps(question))
+        self.pin = frozen["inventory_sha256"]
+        report = self.run_audit(True)
+        record, = report["field_evidence"]
+        self.assertFalse(report["semantic_completeness_proven"])
+        self.assertEqual(record["body_sha256"], answer["body_sha256"])
+        body = fixture.core.parse_frontmatter(self.file)[1]
+        quotes = [body[p["start"]:p["end"]] for p in record["positions"]]
+        self.assertEqual(quotes, [ESTIMATE, "written after the estimate"])
+        self.assertNotIn(ESTIMATE, json.dumps(report))
+        del rule["support"]
+        self.run_audit(True, "inventory or configured commit changed")
+
+    def test_correct_result_without_each_field_source_does_not_pass(self):
+        _, answer = self.attach_estimate_support()
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.assertEqual(self.run_audit(True)["status"], "compared")
+        order, formula = answer["support"]
+        for bad, error in (
+            ([formula], "missing=['order']"),
+            ([order, formula, dict(order, id="extra")], "extra=['extra']"),
+            ([formula, formula], "duplicate rule-audit id"),
+            ([dict(order, fact_id="FACT-003"), formula], "order: missing field evidence"),
+            ([order, dict(formula, quote="not in this file")], "formula: field quote missing"),
+            ([dict(order, quote=ESTIMATE), formula], "overlapping field evidence"),
+            ([dict(order, quote="reduction / upper_original"), formula], "overlapping field evidence"),
+            ([order, dict(formula, quote="estimate")], "formula: field quote missing or ambiguous"),
+            ([order, dict(formula, quote="module_id: " + MODULE)], "formula: field quote missing"),
+        ):
+            with self.subTest(bad=bad):
+                answer["support"] = bad
+                self.run_audit(True, error)
+        answer["support"] = [order, formula]
+        self.spec.write_text(self.spec.read_text().replace("backend:fictional.py:20 | 方法与源码.md",
+                                                            "backend:fictional.py:20 | 功能概览.md"))
+        self.run_audit(True, "order: missing field evidence")
+
+    def test_field_evidence_cannot_substitute_for_computing_the_right_value(self):
+        self.attach_estimate_support()
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.file.write_text(self.file.read_text().replace("upper 10: 6.4.", "upper 10: 6."))
+        self.run_audit(True, "estimate: candidate/readback differs")
+        self.file.write_text(self.file.read_text().replace("upper 10: 6.", "upper 10: 6.4."))
+        self.inv["unknowns"] = ["unavailable contract"]
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.run_audit(True, "source chain is incomplete")
+
+    def test_support_freeze_rejects_ambiguous_or_unpinned_inputs(self):
+        rule, _ = self.attach_estimate_support()
+        formula, order = rule["support"]
+        rule["anchors"].append("backend:fictional.py:18-20")
+        for bad, error in (
+            ([], "nonempty rule-audit list"),
+            ([order], "include the decisive source line"),
+            ([order, order], "duplicate rule-audit id"),
+            ([formula, dict(order, anchor="backend:fictional.py:18-20")], "pinpoint"),
+            ([formula, dict(order, anchor="backend:fictional.py:13")], "pinpoint"),
+        ):
+            with self.subTest(bad=bad):
+                rule["support"] = bad
+                self.run_audit(err=error)
+
+    def test_reader_quote_and_field_positions_cannot_be_swapped(self):
+        self.attach_estimate_support()
+        rule, answer = self.attach_estimate_support("estimate-reading")
+        self.pin = self.run_audit()["inventory_sha256"]
+        # Two inputs for the same field and obligations may reuse a proof.
+        self.assertEqual(len(self.run_audit(True)["field_evidence"]), 2)
+        answer["support"][1]["quote"] = FEE
+        self.run_audit(True, "reader quote must match")
+        answer["support"][1]["quote"] = ESTIMATE
+        rule["field"] = "another-output"
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.run_audit(True, "overlapping field evidence")
