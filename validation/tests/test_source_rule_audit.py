@@ -20,14 +20,15 @@ BAD_ESTIMATE = ESTIMATE.replace(" / upper_original", " / upper_new")
 BAD_FEE = "fee_total = round_half_up(sum(item_amount * rate for each item), 2)"
 
 
-def fixture_formula_result(line):
+def fixture_formula_result(line, *, inputs=None):
     """Interpret only the four known fixture expressions, never arbitrary document code."""
     if line in (ESTIMATE, BAD_ESTIMATE):
-        estimate, upper, reduction = D(9), D(12), D(3)
+        estimate, upper, reduction = inputs if inputs is not None else (D(9), D(12), D(3))
         denominator = upper if line == ESTIMATE else upper - reduction
         return estimate * (1 - reduction / denominator)
     if line in (FEE, BAD_FEE):
-        raw = [n * D("0.1") for n in (D(".15"), D(".15"))]
+        items = inputs if inputs is not None else (D(".15"), D(".15"))
+        raw = [n * D("0.1") for n in items]
         def round_item(n):
             return n.quantize(D(".01"), rounding=ROUND_HALF_UP)
         return sum(map(round_item, raw)) if line == FEE else round_item(sum(raw))
@@ -134,6 +135,37 @@ class RuleAuditTests(unittest.TestCase):
             return None
         self.assertEqual(result.returncode,0,result.stderr)
         return json.loads(result.stdout)
+
+    def test_held_out_synthetic_inputs_distinguish_result_changing_mutations(self):
+        # Only our tracked fictional source and the four known fixture expressions are used.
+        oracle = runpy.run_path(str(SOURCE))["quote"]
+        body = FORMULAS.read_text(encoding="utf-8")
+        self.assertIn(ESTIMATE, body)
+        self.assertIn(FEE, body)
+        # New inputs, independent expected outputs; bad algorithms must differ where intended.
+        for values, expected, bad_lower in (
+            (("4", "15", "20", "4"), ("0", "12", "16"), "4"),
+            (("1", "21", "28", "7"), ("1", "15.75", "21"), None),
+        ):
+            lo, estimate, upper, reduction = map(D, values)
+            observed = oracle("tier", (lo, estimate, upper, reduction))
+            self.assertEqual(observed, tuple(map(D, expected)))
+            case = estimate, upper, reduction
+            self.assertEqual(fixture_formula_result(ESTIMATE, inputs=case), observed[1])
+            self.assertNotEqual(fixture_formula_result(BAD_ESTIMATE, inputs=case), observed[1])
+            if bad_lower is not None:
+                self.assertEqual(lo - reduction if lo > reduction else lo, D(bad_lower))
+                self.assertNotEqual(observed[0], D(bad_lower))
+        for items, expected, wrong, distinguishes in (
+            ((".25", ".25"), ".06", ".05", True),
+            ((".04", ".04", ".04"), "0", ".01", True),
+            ((".40", ".60"), ".10", ".10", False),  # exact-cent control
+        ):
+            amounts = tuple(map(D, items))
+            self.assertEqual(oracle("fee", amounts), D(expected))
+            self.assertEqual(fixture_formula_result(FEE, inputs=amounts), D(expected))
+            self.assertEqual(fixture_formula_result(BAD_FEE, inputs=amounts), D(wrong))
+            self.assertEqual(D(expected) != D(wrong), distinguishes)
 
     def test_fixed_oracle_roundtrip_and_blind_questions(self):
         questions=self.run_audit()["questions"]

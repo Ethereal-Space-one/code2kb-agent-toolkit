@@ -15,7 +15,7 @@ from .uniapp_pages import read_pinned_text, read_uniapp_pages
 from .sdk import validate_result
 
 
-ADAPTER_VERSION = "0.2"
+ADAPTER_VERSION = "0.3"
 SCHEMA_VERSION = "0.2"
 MANIFESTS = {
     "builtin-mixed": {"name": "builtin-mixed", "version": ADAPTER_VERSION,
