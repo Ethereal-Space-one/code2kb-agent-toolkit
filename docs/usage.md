@@ -229,3 +229,5 @@ code2kb render-ui-facts --project-root /项目 --module-id example.module
 从仓库直接导出[四控件完整夹具](../conformance/ui-behavior/README.md)练习生命周期；[集合范围案例](../conformance/collection-scope/README.md)用既有正文区分筛选、分页、选择、批量与导出，不要求新建集合 schema。两者均为测试样例，不是使用方项目的自动批准手顺。
 
 **复杂规则漏提复核（可选）。** 对计费、分段估算等模块，先从固定源码独立反追结果与分支，封存清单，再用 `code2kb rule-audit` 对照候选正文的算例或盲读结果。复杂字段可以用 `support` 封存多条依据，逐项核对固定来源和唯一引文；答案相同不代表依据完整。[手顺与参数示例](../skills/extract-app-knowledge/references/源码盲盘点.md)。普通预检不变。
+
+算例中的 `{answer}` 应覆盖完整结果。两列分别写着 `8` 和 `8` 可以各自核对；不能把同一个 `88` 拆成两个 `8`，也不能从 `−8` 或 `8.5` 里只取 `8`。结果位置不可重叠，除非独审预先冻结了同一模板。工具只检查字面位置和常见十进制数的边界，不判断单位或语义。

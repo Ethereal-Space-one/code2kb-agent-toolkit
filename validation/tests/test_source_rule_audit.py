@@ -246,6 +246,42 @@ class RuleAuditTests(unittest.TestCase):
             rules["fee"]["example_template"] = "other fees: {answer}."
             self.run_audit(True, "inventory or configured commit changed")
 
+    def test_templates_cannot_borrow_digits_from_a_different_result(self):
+        answers = {a["id"]: a for a in self.card["answers"]}
+        original = self.file.read_text()
+        self.file.write_text(original.replace("upper after reduction: 8.", "")
+                             .replace("estimate with nonpositive reduction: 8.", "")
+                             + "One result: 88 kg.\n")
+        answers["upper"]["line_template"] = "One result: {answer}8 kg."
+        answers["keep"]["line_template"] = "One result: 8{answer} kg."
+        self.run_audit(True, "partial numeric result")
+
+        # A single wrong value should also fail, not only a reused result.
+        for before, after in [("1", ""), ("-", ""), ("−", ""), ("0.", ""), ("", ".5"), ("", "e2")]:
+            with self.subTest(before=before, after=after):
+                self.file.write_text(original.replace("upper after reduction: 8.",
+                                                      f"upper after reduction: {before}8{after}."))
+                answers["upper"]["line_template"] = "upper after reduction: " + before + "{answer}" + after + "."
+                self.run_audit(True, "upper: partial numeric result")
+
+        self.file.write_text(original + "Range: 8-8 kg.\n")
+        answers["upper"]["line_template"] = "Range: {answer}-8 kg."
+        answers["keep"]["line_template"] = "Range: 8-{answer} kg."
+        self.assertEqual(self.run_audit(True)["status"], "compared")
+
+    def test_different_status_answers_cannot_reuse_overlapping_text(self):
+        answers = {a["id"]: a for a in self.card["answers"]}
+        rules = {r["id"]: r for r in self.inv["rules"]}
+        self.file.write_text(self.file.read_text() + "Status: unsupported.\n")
+        rules["upper"]["expected"] = "unsupported"
+        rules["keep"]["expected"] = "supported"
+        answers["upper"]["line_template"] = "Status: {answer}."
+        answers["keep"]["line_template"] = "Status: un{answer}."
+        self.pin = self.run_audit()["inventory_sha256"]
+        self.run_audit(True, "multiple rules reuse one result")
+        self.card["answers"].reverse()
+        self.run_audit(True, "multiple rules reuse one result")
+
     def test_pinned_numeric_slot_cannot_crop_an_incorrect_literal(self):
         rule = next(r for r in self.inv["rules"] if r["id"] == "estimate")
         answer = next(a for a in self.card["answers"] if a["id"] == "estimate")
