@@ -11,7 +11,7 @@ import test_knowledge as fixtures
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import knowledge as core
-from retrieval_evaluate import evaluate_data, load_suite
+from retrieval_evaluate import diagnose_context, evaluate_data, load_suite
 from retrieval_build import build_in_release, coverage_report, index_sections, metadata_candidates, prepare_content
 from retrieval_model import RetrievalError, digest, json_bytes, read_unit
 from retrieval_profile import compare
@@ -125,6 +125,7 @@ class RetrievalTests(unittest.TestCase):
                 }
                 row = evaluate_data(check, units, None, "sample")["cases"][0]
                 self.assertEqual(row["duplicate_hits"], duplicates)
+                self.assertEqual(row.get("duplicate_unit_groups", []), [["first", "second"]] if duplicates else [])
                 self.assertEqual(row["passed"], not duplicates)
 
     def test_ambiguous_links_are_not_shared_between_sources(self):
@@ -245,6 +246,11 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(response["release_id"], "retrieval-test")
         self.assertEqual(response["answerability"], "not_assessed")
         self.assertEqual(response["audience"], "business")
+        scope = response["evaluation_scope"]
+        self.assertEqual(scope["status"], "matching_scope")
+        self.assertEqual(scope["saved_retriever_kind"], "local")
+        self.assertEqual(scope["saved_audience"], "business")
+        self.assertEqual(scope["saved_gate_status"], "passed")
         self.assertTrue(response["hits"])
         for hit in response["hits"]:
             self.assertEqual(hit["audience"], "business")
@@ -256,6 +262,10 @@ class RetrievalTests(unittest.TestCase):
                             for hit in response["hits"] for location in hit["source_locations"]))
         engineering = self.fixture.run_cli("retrieval-query", "--query", "METHOD-001", "--audience", "engineering")
         self.assertEqual(engineering.returncode, 0, engineering.stderr)
+        other = json.loads(engineering.stdout)["evaluation_scope"]
+        self.assertEqual(other["status"], "different_scope")
+        self.assertEqual(other["corpus_sha256"], scope["corpus_sha256"])
+        self.assertTrue(other["retriever_matches"])
         self.assertTrue(any(hit["audience"] == "engineering" for hit in json.loads(engineering.stdout)["hits"]))
         self.assertNotEqual(self.fixture.run_cli(*query_args, "--top-k", "21").returncode, 0)
         unit_path = self.project / response["hits"][0]["unit_path"]
@@ -404,6 +414,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(record["identity"]["retrieval_manifest_sha256"], digest(manifest_path.read_bytes()))
         self.assertEqual(record["identity"]["normalized_input_sha256"]["contexts"], digest(json_bytes(original)))
         self.assertEqual(record["validation"]["saved_retrieval_gate_status"], "unevaluated")
+        self.assertEqual(record["validation"]["evaluation_scope"]["status"], "unevaluated")
         self.assertEqual(record["validation"]["snapshot_audit"], "passed")
         self.assertEqual(record["validation"]["answer_review_status"], "not_assessed")
         self.assertEqual(record["validation"]["evidence_status"], "gaps_found")
@@ -460,6 +471,125 @@ class RetrievalTests(unittest.TestCase):
         self.assertNotEqual(attempt.returncode, 0)
         self.assertIn("发布目录内容已被修改", attempt.stderr)
         self.assertFalse(attempt.stdout)
+
+    def test_same_unit_phrases_do_not_combine_different_rules_or_change_the_gate(self):
+        root = Path(__file__).resolve().parents[2] / "conformance/retrieval/units/business-order.md"
+        meta, body = read_unit(root)
+        words = ["正减重", "读取原大端", "结果6.4"]
+        check = suite(required=words)
+        case = check["cases"][0]
+        case.update(query="公式", expected_module_ids=[meta["module_id"]], same_unit_phrases=[words])
+        texts = {"first": "公式 正减重 读取原大端 结果6", "second": "公式 另一规则 结果6.4",
+                 "third": "公式 正减重 读取原大端 结果6.4"}
+        units = {uid: {"meta": dict(meta, unit_id=uid), "body": text + "\n" + body}
+                 for uid, text in texts.items()}
+        external = {"schema_version": "0.1", "suite_id": check["suite_id"], "retriever_id": "test",
+                    "corpus_sha256": "sample", "cases": {case["case_id"]: []}}
+        hits = external["cases"][case["case_id"]]
+        contexts = {case["case_id"]: []}
+
+        def diagnosed():
+            return diagnose_context(check, units, external, contexts, "sample", meta["release_id"])["cases"][0]
+
+        for uid in ("first", "second"):
+            hits.append({"unit_id": uid, "score": 1})
+            contexts[case["case_id"]].append({"unit_id": uid, "text": texts[uid]})
+        initial = evaluate_data(check, units, external, "sample")
+        self.assertEqual(initial["gate_status"], "passed")
+        self.assertEqual(initial["cases"][0]["binding_diagnostic"], "missing_at_retrieval")
+        self.assertEqual(diagnosed()["same_unit_checks"][0]["status"], "missing_at_retrieval")
+        hits.append({"unit_id": "third", "score": 1})
+        row = evaluate_data(check, units, external, "sample")["cases"][0]
+        self.assertEqual(row["binding_diagnostic"], "context_not_assessed")
+        self.assertIsNone(row["same_unit_checks"][0]["recorded_unit_ids"])
+        self.assertEqual(diagnosed()["same_unit_checks"][0]["status"], "lost_during_assembly")
+        contexts[case["case_id"]].extend({"unit_id": "third", "text": text} for text in words)
+        self.assertEqual(diagnosed()["same_unit_checks"][0]["recorded_unit_ids"], ["third"])
+        case["expected_unit_ids"] = ["first"]
+        self.assertEqual(diagnosed()["same_unit_checks"][0]["status"], "missing_at_retrieval")
+        for invalid in (None, [], [words[:1]], [words, words[::-1]], [["正减重", "未标注"]], [[[], "正减重"]]):
+            with self.subTest(invalid=invalid), self.assertRaises(RetrievalError):
+                case["same_unit_phrases"] = invalid
+                fixtures.write(self.suite_path, json.dumps(check))
+                load_suite(self.suite_path)
+
+    def test_recorded_binding_excludes_footers_and_reports_ambiguous_offsets(self):
+        root = Path(__file__).resolve().parents[2] / "conformance/retrieval/units/business-order.md"
+        meta, original = read_unit(root)
+        uid = meta["unit_id"]
+        intro = "订单查询返回："
+        words = ["订单查询", "返回"]
+        check = suite(required=words)
+        case = check["cases"][0]
+        case.update(expected_unit_ids=[uid], same_unit_phrases=[words])
+        external = {"schema_version": "0.1", "suite_id": check["suite_id"], "retriever_id": "test",
+                    "corpus_sha256": "sample", "cases": {case["case_id"]: [{"unit_id": uid, "score": 1}]}}
+        for label in ("出处", "Sources"):
+            footer = original.split("## 出处")[1].strip()
+            body = intro + original.replace("## 出处", "## " + label)
+            units = {uid: {"meta": meta, "body": body}}
+            for text, expected in ((footer, "lost_during_assembly"), ("订单查询返回", "ambiguous_location"),
+                                   ("仍不能确定。" + body.split("仍不能确定。")[1], "lost_during_assembly"),
+                                   (intro, "recorded"), (body, "recorded")):
+                with self.subTest(label=label, text=text):
+                    contexts = {case["case_id"]: [{"unit_id": uid, "text": text}]}
+                    row = diagnose_context(check, units, external, contexts, "sample", meta["release_id"])["cases"][0]
+                    binding = row["same_unit_checks"][0]
+                    self.assertEqual(binding["status"], expected)
+                    self.assertEqual(binding["recorded_unit_ids"], [uid] if expected == "recorded" else [])
+                    self.assertEqual(binding.get("ambiguous_unit_ids", []), [uid] if expected == "ambiguous_location" else [])
+
+    def test_cli_reports_external_scope_conflicts_and_binding_without_disclosing_markers(self):
+        self.publish()
+        release = self.build()
+        manifest = json.loads((release / "检索清单/retrieval-test.json").read_text(encoding="utf-8"))
+        words = ["这是用户能看到的", "操作说明"]
+        phrase = "".join(words)
+        uid = next(item["unit_id"] for item in manifest["units"] if item["audience"] == "business"
+                   and phrase in read_unit(self.project / item["path"])[1])
+        check = suite(required=words)
+        case = check["cases"][0]
+        case.update(expected_unit_ids=[uid], same_unit_phrases=[words])
+        fixtures.write(self.suite_path, json.dumps(check))
+        results_path, contexts_path = self.project / "results.json", self.project / "contexts.json"
+        results = {"schema_version": "0.1", "suite_id": check["suite_id"], "retriever_id": "lexical-v1",
+                   "corpus_sha256": digest(json_bytes(manifest["views"])),
+                   "cases": {case["case_id"]: [{"unit_id": uid, "score": 1}]}}
+        fixtures.write(results_path, json.dumps(results))
+        args = ("--release-id", "retrieval-test", "--suite", str(self.suite_path), "--results", str(results_path))
+        result = self.fixture.run_cli("retrieval-evaluate", *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["cases"][0]["binding_diagnostic"], "context_not_assessed")
+        markdown = (release / "检索评测/retrieval-test.md").read_text(encoding="utf-8")
+        self.assertIn("不计入门禁", markdown)
+        self.assertIn(results["corpus_sha256"], markdown)
+        query = self.fixture.run_cli("retrieval-query", "--query", "操作说明")
+        self.assertEqual(query.returncode, 0, query.stderr)
+        scope = json.loads(query.stdout)["evaluation_scope"]
+        self.assertEqual(scope["status"], "different_scope")
+        self.assertFalse(scope["retriever_matches"])
+        self.assertEqual(scope["saved_retriever_kind"], "external")
+        case["forbidden_phrases"] = [phrase]
+        fixtures.write(self.suite_path, json.dumps(check))
+        args = ("retrieval-diagnose-context", *args, "--contexts", str(contexts_path), "--card", case["case_id"])
+        for excerpt, status in [(words[0], "lost_during_assembly"), (phrase, "recorded")]:
+            fixtures.write(contexts_path, json.dumps({case["case_id"]: [{"unit_id": uid, "text": excerpt}]}))
+            result = self.fixture.run_cli(*args, "--output", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            card = json.loads(result.stdout)["result"]
+            self.assertEqual(card["validation"]["evaluation_scope"]["status"], "matching_scope")
+            self.assertEqual(card["validation"]["evidence_status"], "gaps_found" if excerpt != phrase else "issues_found")
+            self.assertEqual(card["same_unit_checks"][0]["status"], status)
+            self.assertEqual(card["forbidden_at_retrieval"][0]["marker_id"], "forbidden-1")
+            self.assertEqual(len(card["forbidden_in_context"]), int(excerpt == phrase))
+            self.assertNotIn(phrase, result.stdout)
+            rendered = self.fixture.run_cli(*args, "--card-language", "en")
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            self.assertIn("Forbidden in retrieval #1", rendered.stdout)
+            self.assertNotIn(phrase, rendered.stdout)
+            self.assertIn("not a verdict", rendered.stdout)
+        with_text = self.fixture.run_cli(*args, "--include-excerpts")
+        self.assertIn("上下文命中禁止断言 #1: " + phrase, with_text.stdout)
 
     def test_audit_rejects_changed_base_or_report(self):
         self.publish()

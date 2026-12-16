@@ -40,21 +40,27 @@ def build(project, case_id, suite, results, contexts, report, units, base, manif
     case = next(item for item in suite["cases"] if item["case_id"] == case_id)
     missing, lost = row["missing_at_retrieval"], row["lost_during_assembly"]
 
+    def markers(key, marker, values):
+        selected = set(values)
+        records = []
+        for number, phrase in enumerate(case[key], start=1):
+            if phrase not in selected:
+                continue
+            record = {"marker_id": f"{marker}-{number}", "position": number, "sha256": digest(phrase.encode("utf-8"))}
+            if include_excerpts:
+                record["text"] = phrase
+            records.append(record)
+        return records
+
     def annotate(gaps):
         output = {key: gaps[key] for key in ("module_ids", "unit_ids")}
         for key, marker in [("required_phrases", "required"), ("required_unknown_phrases", "unknown")]:
-            absent = set(gaps[key])
-            records = []
-            for number, phrase in enumerate(case[key], start=1):
-                if phrase not in absent:
-                    continue
-                record = {"marker_id": f"{marker}-{number}", "position": number, "sha256": digest(phrase.encode("utf-8"))}
-                if include_excerpts:
-                    record["text"] = phrase
-                records.append(record)
-            output[key] = records
+            output[key] = markers(key, marker, gaps[key])
         return output
 
+    gaps = (any(missing.values()) or any(lost.values())
+            or any(check["status"] != "recorded" for check in row["same_unit_checks"]))
+    issues = row["forbidden_at_retrieval"] or row["forbidden_in_context"] or row["duplicate_unit_groups"]
     evaluated = manifest["evaluation"]
     recorded_excerpts = []
     for excerpt in contexts[case_id]:
@@ -86,7 +92,8 @@ def build(project, case_id, suite, results, contexts, report, units, base, manif
             "saved_retrieval_gate_status": manifest["gate_status"],
             "saved_retrieval_gate_suite_id": evaluated["suite_id"] if evaluated is not None else None,
             "recorded_context_check": "matches_retrieved_text",
-            "evidence_status": "gaps_found" if any(missing.values()) or any(lost.values()) else "no_annotated_gaps",
+            "evaluation_scope": report["evaluation_scope"],
+            "evidence_status": "gaps_found" if gaps else "issues_found" if issues else "no_annotated_gaps",
             "answer_review_status": "not_assessed",
         },
         "retrieved": evidence,
@@ -95,6 +102,10 @@ def build(project, case_id, suite, results, contexts, report, units, base, manif
         "recorded_excerpts": recorded_excerpts,
         "missing_at_retrieval": annotate(missing),
         "lost_during_assembly": annotate(lost),
+        "forbidden_at_retrieval": markers("forbidden_phrases", "forbidden", row["forbidden_at_retrieval"]),
+        "forbidden_in_context": markers("forbidden_phrases", "forbidden", row["forbidden_in_context"]),
+        "duplicate_unit_groups": row["duplicate_unit_groups"],
+        "same_unit_checks": row["same_unit_checks"],
     }
 
 
@@ -124,6 +135,19 @@ def markdown(card: dict, language: str) -> str:
     }[gate]
     if gate_suite is not None:
         gate_label += say("；已保存的评测题集：", "; saved evaluation suite: ") + _inline(gate_suite)
+    scope = validation["evaluation_scope"]
+    scope_label = {
+        "unevaluated": say("未评测", "unevaluated"), "unknown": say("未知", "unknown"),
+        "matching_scope": say("范围相同，不代表本题通过", "matching scope, not a verdict on this case"),
+        "different_scope": say("范围不同，不能沿用门禁结论", "different scope; gate does not apply"),
+    }[scope["status"]]
+    if scope["saved_audience"]:
+        scope_label += f" ({scope['saved_audience']} · {scope['saved_retriever_kind']})"
+    evidence_label = {
+        "gaps_found": say("发现缺口", "gaps found"),
+        "issues_found": say("发现禁止断言或重复证据", "forbidden or duplicate evidence found"),
+        "no_annotated_gaps": say("未发现已标注的缺口", "no annotated gaps"),
+    }[validation["evidence_status"]]
     counts = card["counts"]
     recording_labels = {
         "no_excerpt_recorded": say("上下文记录未包含", "not in recorded context"),
@@ -134,9 +158,8 @@ def markdown(card: dict, language: str) -> str:
         "# " + say("证据复盘卡", "Evidence replay card") + " · " + _inline(card["case_id"]), "",
         say("**快照及出处审计：通过**", "**Snapshot and source audit: passed**") + "  ",
         say("**已保存的检索门禁：** ", "**Saved retrieval gate:** ") + gate_label + "  ",
-        say("**证据覆盖：** ", "**Evidence coverage:** ") + (
-            say("发现缺口", "gaps found") if validation["evidence_status"] == "gaps_found"
-            else say("未发现已标注的缺口", "no annotated gaps")) + "  ",
+        say("**已测范围与本次外部记录：** ", "**Evaluated scope vs. external record:** ") + scope_label + "  ",
+        say("**证据覆盖：** ", "**Evidence coverage:** ") + evidence_label + "  ",
         say("**最终答复：未评判，需单独复核。**", "**Final answer: not assessed; review it separately.**"), "",
         "## " + say("检索找到了什么", "What retrieval found"), "",
         say("检索单元 {found} 个；上下文记录包含 {included} 个单元、{excerpts} 个片段。",
@@ -182,6 +205,26 @@ def markdown(card: dict, language: str) -> str:
                 lines.append(f"- {label} #{marker['position']}{text} · SHA-256: `{marker['sha256']}`")
         if not any(gaps.values()):
             lines.append(say("没有已标注的缺口。", "No annotated gaps."))
+    if card["same_unit_checks"]:
+        lines.extend(["", "## " + say("同单元绑定（独立诊断，不计入门禁）", "Same-unit binding (diagnostic only)"), ""])
+        statuses = {
+            "recorded": say("记录中同单元命中", "recorded in one unit"),
+            "ambiguous_location": say("正文与出处定位不明，需复核", "ambiguous body vs. footer; review needed"),
+            "missing_at_retrieval": say("召回时未绑定", "missing at retrieval"),
+            "lost_during_assembly": say("上下文未保留绑定", "lost during assembly"),
+        }
+        for check in card["same_unit_checks"]:
+            positions = ", ".join(str(n) for n in check["required_positions"])
+            lines.append(f"- #{check['group']} ({positions}): {statuses[check['status']]}")
+    if card["forbidden_at_retrieval"] or card["forbidden_in_context"] or card["duplicate_unit_groups"]:
+        lines.extend(["", "## " + say("冲突和重复", "Conflicts and duplicates"), ""])
+    for key, label in [("forbidden_at_retrieval", say("召回命中禁止断言", "Forbidden in retrieval")),
+                       ("forbidden_in_context", say("上下文命中禁止断言", "Forbidden in recorded context"))]:
+        for marker in card[key]:
+            text = ": " + _inline(marker["text"]) if "text" in marker else ""
+            lines.append(f"- {label} #{marker['position']}{text} · SHA-256: `{marker['sha256']}`")
+    for group in card["duplicate_unit_groups"]:
+        lines.append("- " + say("重复证据：", "Duplicate evidence: ") + ", ".join(_inline(uid) for uid in group))
     lines.extend(["", "## " + say("核验身份", "Verification identity"), ""])
     for key, label in [
         ("release_id", say("发布 ID", "Release ID")),

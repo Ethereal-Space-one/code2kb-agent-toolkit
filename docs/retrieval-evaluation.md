@@ -6,6 +6,8 @@
 
 问题集 JSON 字段严格为 `schema_version: 0.1`、`suite_id`、`audience`、`cases`。每个 case 必须有唯一 `case_id`、`query`、`expected_module_ids`、`expected_unit_ids`、`required_phrases`、`required_unknown_phrases`、`forbidden_phrases`、`top_k`。至少填写预期模块或单元；建议把失败、未知和越权问法纳入问题集。[公开示例](../conformance/retrieval/suites/minimal-business.json)只含许可明确的通用订单案例。[独立公开候选样本](../conformance/retrieval/starlette/README.md)包含答案未知但相关单元明确写有知识边界的题。
 
+复杂算式可选加 `"same_unit_phrases": [["正减重", "读取原大端", "结果6.4"]]`（示意）。每组至少两个不同的 `required_phrases` 原文，不可重复分组。指定目标单元时只看这些单元，否则只看预期模块；不把出处页脚当作规则。分散在不同单元的条件和结果不能拼成命中。**这是独立诊断，不改变原门禁及退出码。** `passed` 只表示基础门禁；即使它为真，也要单独看 `same_unit_checks`。无上下文时只报告召回缺口或 `context_not_assessed`，不能判为绑定成功。旧题集不用改，含可选字段的题集须用支持它的新工具读取。
+
 ```bash
 code2kb retrieval-build --project-root /项目 --release-id example-v1 --profile full
 code2kb retrieval-evaluate --project-root /项目 --release-id example-v1 --suite /路径/questions.json
@@ -51,9 +53,13 @@ code2kb retrieval-diagnose-context --project-root /项目 --release-id example-v
   --contexts /路径/contexts.json
 ```
 
+查询和上下文诊断的 `evaluation_scope` 区分已保存的门禁状态和本次范围。`matching_scope` 仅指语料摘要、受众、检索器标识与来源（本地或外部）一致，不代表问题、题集、候选顺序、截断范围或答案已验证。同名外部结果不能替代本地 `lexical-v1`。范围不同不放宽也不收紧原有查询权限。
+
+诊断逐题列出召回与上下文各自命中的禁止断言、召回的重复单元组。`same_unit_checks` 中，`missing_at_retrieval` 表示召回时未绑定，`lost_during_assembly` 表示召回时同单元命中但记录中未保留，`recorded` 表示同一单元的一个或多个原文片段保留了整组短语。后者只证明共现，不能排除同一单元有多条规则、公式不正确或语义矛盾。只计算片段落在正文内的部分；同一片段也可能来自出处页脚且没有足够的正文证据时，记为 `ambiguous_location`，需复核。缺少整题上下文记录拒绝诊断；明确记录 `[]` 表示没有片段。
+
 ### 单题证据复盘卡
 
-用同一组已记录的题集、候选和上下文，加 `--card CASE_ID` 输出某一题的 Markdown 卡。没有此参数时，原 JSON 诊断及校验规则保持不变。卡片命令仍校验整个题集、候选和上下文；缺失任何题的记录就报错，不能当作明确记录了空数组。
+用同一组已记录的题集、候选和上下文，加 `--card CASE_ID` 输出某一题的 Markdown 卡。没有此参数时，保留原 JSON 诊断字段和校验规则。卡片命令仍校验整个题集、候选和上下文；缺失任何题的记录就报错，不能当作明确记录了空数组。
 
 ```bash
 code2kb retrieval-diagnose-context --project-root /项目 --release-id example-v1 \
@@ -63,7 +69,7 @@ code2kb retrieval-diagnose-context --project-root /项目 --release-id example-v
 
 卡片显示候选的顺序、出处链接、哪些单元出现在上下文记录里、片段指纹和两个阶段的已标注缺口。看到“有片段；没有单个完整单元”不能断言发生了截断：可能是多片段拼装，也可能丢掉了关键内容。基础清单、检索清单、语料与三份规范化输入的摘要用来标识本次记录。已保存的检索门禁及其题集单独显示，不是对这次回答重新打分。
 
-默认不展示题目、提示词、回答、上下文片段正文或题集标注原文，缺失的必要短语和未知边界用题内序号和摘要表示。这是本地诊断记录，不是自动脱敏报告；仍可能包含主题、路径及标识。加 `--include-excerpts` 可显示上下文片段和缺口标注原文，仅供本地核对。出处链接相对于知识项目根目录；若把 Markdown 保存到别处，请在项目下打开相应出处。加 `--card-language en` 显示英文标签；加 `--output json` 得到结构化卡片。
+默认不展示题目、提示词、回答、上下文片段正文或题集标注原文，缺失的必要短语、未知边界和命中的禁止断言用题内序号和摘要表示。这是本地诊断记录，不是自动脱敏报告；仍可能包含主题、路径及标识。加 `--include-excerpts` 可显示上下文片段和缺口标注原文，仅供本地核对。出处链接相对于知识项目根目录；若把 Markdown 保存到别处，请在项目下打开相应出处。加 `--card-language en` 显示英文标签；加 `--output json` 得到结构化卡片。
 
 这不是线上追踪或最终答案评分：工具只确认记录的片段来自该版该题的实际候选，不能证明模型收到了它、事实已验证或答案正确。需另行复核模型的答复。命令不写入发布、索引、门禁或审核记录，也不发送任何内容。
 

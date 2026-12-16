@@ -1547,6 +1547,9 @@ def _main() -> int:
             result = retrieval_evaluate.diagnose_context(
                 suite, units, results, contexts, digest(retrieval_json_bytes(manifest["views"])), args.release_id,
             )
+            result["evaluation_scope"] = retrieval_query.evaluation_scope(
+                project, manifest, suite["audience"], result["retriever_id"], external=True,
+            )
             if args.card is None:
                 print(json_text(result))
                 return 0
