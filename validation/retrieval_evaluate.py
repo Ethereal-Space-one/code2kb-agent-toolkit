@@ -54,7 +54,7 @@ def load_suite(path: Path) -> dict:
     ids = set()
     required = {"case_id", "query", "expected_module_ids", "expected_unit_ids", "required_phrases", "required_unknown_phrases", "forbidden_phrases", "top_k"}
     for case in suite["cases"]:
-        if not isinstance(case, dict) or set(case) != required or not isinstance(case["case_id"], str) or not case["case_id"] or case["case_id"] in ids or not isinstance(case["query"], str) or not case["query"] or type(case["top_k"]) is not int or not 1 <= case["top_k"] <= 20:
+        if not isinstance(case, dict) or set(case) - {"same_unit_phrases"} != required or not isinstance(case["case_id"], str) or not case["case_id"] or case["case_id"] in ids or not isinstance(case["query"], str) or not case["query"] or type(case["top_k"]) is not int or not 1 <= case["top_k"] <= 20:
             raise RetrievalError("检索评测用例结构无效或 ID 重复")
         ids.add(case["case_id"])
         for field in required - {"case_id", "query", "top_k"}:
@@ -62,6 +62,18 @@ def load_suite(path: Path) -> dict:
                 raise RetrievalError(f"检索评测用例 {field} 无效")
         if not case["expected_module_ids"] and not case["expected_unit_ids"]:
             raise RetrievalError("评测用例至少要指定预期模块或单元")
+        if "same_unit_phrases" in case:
+            groups = case["same_unit_phrases"]
+            if not isinstance(groups, list) or not groups:
+                raise RetrievalError("same_unit_phrases 应包含至少一组必要短语")
+            seen = set()
+            for group in groups:
+                if (not isinstance(group, list) or len(group) < 2
+                        or any(not isinstance(p, str) or not p.strip() or p not in case["required_phrases"]
+                               for p in group)
+                        or len(set(group)) != len(group) or frozenset(group) in seen):
+                    raise RetrievalError("same_unit_phrases 须用已标注的不同必要短语，不能重复分组")
+                seen.add(frozenset(group))
     return suite
 
 
@@ -85,6 +97,24 @@ def evidence_key(unit: dict) -> tuple:
     # The rendered unit alone cannot disambiguate all original link targets.
     source = meta["source_documents"] if source_dependent(text) else None
     return meta["audience"], meta["module_id"], meta.get("source_headings"), text, source
+
+
+def same_unit_checks(case, relevant):
+    """Optional diagnostics only: co-location is neither entailment nor a gate."""
+    if not case.get("same_unit_phrases"):
+        return []
+    # An explicit target set is narrower than its parent module. The generated
+    # source footer alone is not evidence for a condition or calculation.
+    targets = case["expected_unit_ids"]
+    bodies = {u["meta"]["unit_id"]: content_language.split_sources(u["body"])[0]
+              for u in relevant if not targets or u["meta"]["unit_id"] in targets}
+    checks = []
+    for number, group in enumerate(case["same_unit_phrases"], 1):
+        matches = [uid for uid, body in bodies.items() if all(p in body for p in group)]
+        checks.append({"group": number, "required_positions": [case["required_phrases"].index(p) + 1 for p in group],
+                       "retrieved_unit_ids": matches, "recorded_unit_ids": None,
+                       "status": "context_not_assessed" if matches else "missing_at_retrieval"})
+    return checks
 
 
 def evaluate_data(suite: dict, units: dict[str, dict], external: dict | None, corpus_sha256: str,
@@ -134,7 +164,10 @@ def evaluate_data(suite: dict, units: dict[str, dict], external: dict | None, co
         unknown = [phrase for phrase in case["required_unknown_phrases"] if phrase not in text]
         forbidden = [phrase for phrase in case["forbidden_phrases"] if phrase in all_text]
         leakage = [unit_id for unit_id in result_ids if audience == "business" and units[unit_id]["meta"]["audience"] != "business"]
-        duplicate_hits = len(selected) - len({evidence_key(unit) for unit in selected})
+        by_evidence = {}
+        for unit in selected:
+            by_evidence.setdefault(evidence_key(unit), []).append(unit["meta"]["unit_id"])
+        duplicate_hits = len(selected) - len(by_evidence)
         passed = (not missing_modules and not missing_units and not required and not unknown
                   and not forbidden and not leakage and duplicate_hits == 0 and corpus_identity_correct)
         rows.append({
@@ -148,6 +181,12 @@ def evaluate_data(suite: dict, units: dict[str, dict], external: dict | None, co
             "duplicate_hits": duplicate_hits, "passed": passed,
             "source_release_correct": corpus_identity_correct,
         })
+        if duplicate_hits:
+            rows[-1]["duplicate_unit_groups"] = [ids for ids in by_evidence.values() if len(ids) > 1]
+        if bindings := same_unit_checks(case, relevant):
+            rows[-1]["same_unit_checks"] = bindings
+            rows[-1]["binding_diagnostic"] = ("missing_at_retrieval" if any(not b["retrieved_unit_ids"] for b in bindings)
+                                               else "context_not_assessed")
     target_summary = {}
     for kind in ("module", "unit"):
         recall_key = f"{kind}_recall_at_k"
@@ -179,6 +218,30 @@ def evaluate_data(suite: dict, units: dict[str, dict], external: dict | None, co
     }
 
 
+def recorded_binding(check, group, units, excerpts_by_unit):
+    """Bound text to the answer even when the excerpt also occurs in the footer."""
+    certain, uncertain = [], []
+    for uid in check["retrieved_unit_ids"]:
+        body = units[uid]["body"]
+        end = len(content_language.split_sources(body)[0])
+        guaranteed, possible = [], []
+        for text in excerpts_by_unit.get(uid, []):
+            # Excerpts were already verified verbatim. With no offset, the
+            # last occurrence guarantees the shortest prefix before the footer.
+            guaranteed.append(text[:max(0, end - body.rfind(text))])
+            possible.append(text[:max(0, end - body.find(text))])
+        if all(any(p in text for text in guaranteed) for p in group):
+            certain.append(uid)
+        elif all(any(p in text for text in possible) for p in group):
+            uncertain.append(uid)
+    check["recorded_unit_ids"] = certain
+    if uncertain:
+        check["ambiguous_unit_ids"] = uncertain
+    if check["retrieved_unit_ids"]:
+        check["status"] = ("recorded" if certain else
+                           "ambiguous_location" if uncertain else "lost_during_assembly")
+
+
 def diagnose_context(suite: dict, units: dict, external: dict, contexts: dict, corpus_sha256: str, release_id: str) -> dict:
     """Compare retrieved full units with the excerpts supplied to the model."""
     report = evaluate_data(suite, units, external, corpus_sha256, release_id, all_external_candidates=True)
@@ -194,6 +257,7 @@ def diagnose_context(suite: dict, units: dict, external: dict, contexts: dict, c
             raise RetrievalError(f"上下文记录须为片段数组：{case_id}")
         retrieved_ids = set(row["hits"])
         context_ids = {}
+        excerpts_by_unit = {}
         relevant_excerpts = []
         for excerpt in excerpts:
             if (not isinstance(excerpt, dict) or set(excerpt) != {"unit_id", "text"}
@@ -205,6 +269,7 @@ def diagnose_context(suite: dict, units: dict, external: dict, contexts: dict, c
                 raise RetrievalError(f"上下文片段不属于本题已召回单元的原文：{case_id}")
             module_id = units[unit_id]["meta"]["module_id"]
             context_ids[unit_id] = module_id
+            excerpts_by_unit.setdefault(unit_id, []).append(excerpt["text"])
             if unit_id in case["expected_unit_ids"] or module_id in case["expected_module_ids"]:
                 relevant_excerpts.append(excerpt["text"])
 
@@ -220,8 +285,17 @@ def diagnose_context(suite: dict, units: dict, external: dict, contexts: dict, c
         for key in ("required_phrases", "required_unknown_phrases"):
             lost[key] = [phrase for phrase in case[key] if phrase not in missing[key]
                          and not any(phrase in excerpt for excerpt in relevant_excerpts)]
+        bindings = row.get("same_unit_checks", [])
+        for binding in bindings:
+            group = case["same_unit_phrases"][binding["group"] - 1]
+            recorded_binding(binding, group, units, excerpts_by_unit)
         cases.append({"case_id": case_id, "retrieved_unit_ids": row["hits"], "context_unit_ids": list(context_ids),
-                      "missing_at_retrieval": missing, "lost_during_assembly": lost})
+                      "missing_at_retrieval": missing, "lost_during_assembly": lost,
+                      "forbidden_at_retrieval": row["forbidden_phrase_hits"],
+                      "forbidden_in_context": [p for p in case["forbidden_phrases"]
+                                               if any(p in e["text"] for e in excerpts)],
+                      "duplicate_unit_groups": row.get("duplicate_unit_groups", []),
+                      "same_unit_checks": bindings})
     return {"schema_version": "0.1", "release_id": release_id, "suite_id": suite["suite_id"],
             "audience": suite["audience"], "retriever_id": report["retriever_id"],
             "corpus_sha256": corpus_sha256, "cases": cases}
@@ -252,8 +326,8 @@ def evaluate_in_release(release_root: Path, release_id: str, suite_path: Path, e
     report_path.write_bytes(json_bytes(report))
     summary = report["summary"]
     markdown = [f"# 检索评测：{release_id}", "", f"- 问题集：{suite['suite_id']}",
-                f"- 检索器：{report['retriever_id']}", f"- 门禁：{report['gate_status']}",
-                f"- 通过：{summary['passed']}/{summary['total']}"]
+                f"- 受众：{suite['audience']}", f"- 检索器：{report['retriever_id']}", f"- 门禁：{report['gate_status']}",
+                f"- 语料 SHA-256：{corpus_sha256}", f"- 基础门禁通过：{summary['passed']}/{summary['total']}"]
     coverage_metrics = (
         ("模块召回率", "module_recall_at_k", "module_case_count", "道标注题"),
         ("目标单元召回率", "unit_recall_at_k", "unit_case_count", "道标注题"),
@@ -268,6 +342,9 @@ def evaluate_in_release(release_root: Path, release_id: str, suite_path: Path, e
         value = summary[key]
         display = f"{value:.3f}" if value is not None else "未标注"
         markdown.append(f"- {label} {display}")
+    if any("same_unit_checks" in r for r in report["cases"]):
+        failed = sum(not b["retrieved_unit_ids"] for r in report["cases"] for b in r.get("same_unit_checks", []))
+        markdown.append(f"- 独立诊断：{failed} 组必要短语未在同一单元中找到；不计入门禁，未评测上下文。")
     markdown.extend(["", "## 用例", ""])
     for case, row in zip(suite["cases"], report["cases"]):
         markdown.extend([f"### {row['case_id']}", "", f"- 查询：{row['query']}",
@@ -282,14 +359,21 @@ def evaluate_in_release(release_root: Path, release_id: str, suite_path: Path, e
                 display = "未标注"
             markdown.append(f"- {label} {display}")
         markdown.extend([
-            f"- 通过：{'是' if row['passed'] else '否'}",
+            f"- 基础门禁通过：{'是' if row['passed'] else '否'}",
             f"- 未命中的预期模块：{', '.join(row['missing_module_ids']) or '无'}",
             f"- 未命中的目标单元：{', '.join(row['missing_unit_ids']) or '无'}",
             f"- 缺少必要短语：{', '.join(row['missing_required_phrases']) or '无'}",
             f"- 缺少未知边界：{', '.join(row['missing_unknown_phrases']) or '无'}",
             f"- 禁止断言命中：{', '.join(row['forbidden_phrase_hits']) or '无'}",
-            f"- 受众泄漏：{', '.join(row['audience_leakage']) or '无'}", "",
+            f"- 受众泄漏：{', '.join(row['audience_leakage']) or '无'}",
+            f"- 语料版本与出处一致：{'是' if row['source_release_correct'] else '否'}",
+            f"- 重复命中：{row['duplicate_hits']}；重复单元组："
+            + ("；".join(", ".join(group) for group in row.get("duplicate_unit_groups", [])) or "无"),
         ])
+        for check in row.get("same_unit_checks", []):
+            found = ", ".join(check["retrieved_unit_ids"]) or "未绑定，需复核"
+            markdown.append(f"- 独立诊断 · 同单元组 #{check['group']}：{found}（不计入门禁；未评测上下文）")
+        markdown.append("")
     markdown_path.write_text("\n".join(markdown), encoding="utf-8")
     manifest["evaluation"] = {"suite_id": suite["suite_id"], "suite_path": f"发布/检索评测/套件/{release_id}.json", "suite_sha256": report["suite_sha256"], "report_path": f"发布/检索评测/{release_id}.json", "report_sha256": digest(report_path.read_bytes()), "report_markdown_path": f"发布/检索评测/{release_id}.md", "report_markdown_sha256": digest(markdown_path.read_bytes()), "external_results_path": f"发布/检索评测/外部结果/{release_id}.json" if external_copy else None, "external_results_sha256": digest(external_copy.read_bytes()) if external_copy else None, "retriever_id": report["retriever_id"], "corpus_sha256": corpus_sha256}
     manifest["gate_status"] = report["gate_status"]

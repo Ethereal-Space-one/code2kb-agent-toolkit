@@ -27,7 +27,7 @@ Requires **Git, Python 3.9+**, and a coding agent that can read local repositori
 Use a separate virtual environment. If the old package is installed, first run `python3 -m pip uninstall code2kb-spec` in that environment; both packages use the same command.
 
 ```bash
-git clone --branch v2.6.1 --depth 1 https://github.com/Ethereal-Space-one/code2kb-agent-toolkit.git
+git clone --branch v2.6.2 --depth 1 https://github.com/Ethereal-Space-one/code2kb-agent-toolkit.git
 cd code2kb-agent-toolkit
 python3 -m venv .venv
 . .venv/bin/activate
@@ -98,17 +98,17 @@ The script creates temporary source and knowledge projects, runs a check and pri
 
 ## Install as a plugin
 
-Confirm that the [v2.6.1 release](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.6.1) is public, then use the pinned version below. Choose one host:
+Confirm that the [v2.6.2 release](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.6.2) is public, then use the pinned version below. Choose one host:
 
-| Host | Install 2.6.1 |
+| Host | Install 2.6.2 |
 | --- | --- |
-| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.6.1`. A bare name follows npm’s `latest` and may install a different version. |
+| DeepSeek Harness | `dsh plugin --profile desktop add code2kb-dsh@2.6.2`. A bare name follows npm’s `latest` and may install a different version. |
 | Claude Code | Download the Claude ZIP from the release above, extract it into an empty folder, then launch `claude --plugin-dir <extracted-folder>`. |
-| Codex | Check out v2.6.1 as shown in Quick start above. At the repository root, run `codex plugin marketplace add .`, then `codex plugin add code2kb@code2kb`. You don’t need the Codex ZIP. |
+| Codex | Check out v2.6.2 as shown in Quick start above. At the repository root, run `codex plugin marketplace add .`, then `codex plugin add code2kb@code2kb`. You don’t need the Codex ZIP. |
 
 Start a new session and ask the agent to inventory a small module with Code2KB. The plugins bundle the skill and CLI and require Git and Python 3.9+. For unreleased changes, [install and verify the exact source commit](docs/plugin-installation.md#english) rather than using the released package.
 
-On DSH Web, use `dsh plugin --profile web add code2kb-dsh@2.6.1`. The declared minimum DSH version for 2.6.1 is 0.2.2-rc.1.
+On DSH Web, use `dsh plugin --profile web add code2kb-dsh@2.6.2`. The declared minimum DSH version for 2.6.2 is 0.2.2-rc.1.
 
 <br>
 
@@ -260,9 +260,9 @@ Code and IDs in these diagrams illustrate the structure. The detail diagrams use
 | Import into retrieval | [Retrieval contract](docs/retrieval-contract.md) · [Local index rehearsal (Chinese)](docs/retrieval-cutover.md) |
 | Understand guarantees | [Assurance boundaries](docs/assurance-matrix.md) |
 
-**Upgrading?** 2.6.1 keeps `A B` distinct from `AB` when building retrieval units and preserves different destinations behind identical link labels. Existing snapshots stay unchanged. To correct old results, rebuild under a new release ID and check hits and sources before switching.
+**Upgrading?** 2.6.2 rejects `8` taken from `8.5` as a complete worked result. You can also check whether a condition and its result occur in the same retrieval unit. Existing knowledge and suites need no migration. Suites using `same_unit_phrases` require 2.6.2 or later; inspect the diagnostic separately from the baseline gate.
 
-Current project version: `2.6.1`. [GitHub Release v2.6.1](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.6.1) · [npm package 2.6.1](https://www.npmjs.com/package/code2kb-dsh/v/2.6.1) · [Changes and compatibility](docs/2.6.1-release-notes.md#english). For unreleased changes, use the exact commit, not the version string in `main`.
+Current project version: `2.6.2`. [GitHub Release v2.6.2](https://github.com/Ethereal-Space-one/code2kb-agent-toolkit/releases/tag/v2.6.2) · [npm package 2.6.2](https://www.npmjs.com/package/code2kb-dsh/v/2.6.2) · [Changes and compatibility](docs/2.6.2-release-notes.md#english). For unreleased changes, use the exact commit, not the version string in `main`.
 
 Formerly Code2KB Spec, **Code2KB Agent Toolkit** now uses `code2kb-agent-toolkit` for its repository and Python distribution; the command remains `code2kb`.
 

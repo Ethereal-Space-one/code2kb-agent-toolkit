@@ -10,11 +10,11 @@ from urllib.parse import quote
 try:
     from . import content_language
     from .retrieval_evaluate import lexical, load_units
-    from .retrieval_model import RetrievalError, contained_file, digest, strict_json
+    from .retrieval_model import RetrievalError, contained_file, digest, json_bytes, strict_json
 except ImportError:
     import content_language
     from retrieval_evaluate import lexical, load_units
-    from retrieval_model import RetrievalError, contained_file, digest, strict_json
+    from retrieval_model import RetrievalError, contained_file, digest, json_bytes, strict_json
 
 
 ATX_HEADING = re.compile(r"(?m)^#{1,6}[ \t]+([^\n]+)")
@@ -80,6 +80,31 @@ def source_locations(project: Path, base_view: str, unit: dict, source_hashes: d
     return locations
 
 
+def evaluation_scope(project, manifest, audience, retriever_id, *, external):
+    """Compare an audited release gate to a request, not to its answer."""
+    saved = manifest["evaluation"]
+    scope = {"saved_gate_status": manifest["gate_status"], "corpus_sha256": digest(json_bytes(manifest["views"])),
+             "saved_audience": None, "saved_retriever_kind": None, "retriever_matches": None,
+             "status": "unevaluated"}
+    if saved is None:
+        return scope
+    # Use the actual suite; older saved reports may not contain suite_audience.
+    path = contained_file(project, saved["suite_path"])
+    suite = strict_json(path)
+    if digest(path.read_bytes()) != saved["suite_sha256"] or scope["corpus_sha256"] != saved["corpus_sha256"]:
+        raise RetrievalError("核验期间检索评测输入发生变化，请重新运行")
+    if suite.get("audience") not in ("engineering", "business") or suite.get("suite_id") != saved["suite_id"]:
+        scope["status"] = "unknown"
+        return scope
+    saved_external = saved["external_results_path"] is not None
+    # An external replay can call itself lexical-v1; never treat that as a local run.
+    matches = saved_external == external and saved["retriever_id"] == retriever_id
+    scope.update(saved_audience=suite["audience"], saved_retriever_kind="external" if saved_external else "local",
+                 retriever_matches=matches, status="matching_scope" if matches and suite["audience"] == audience
+                 else "different_scope")
+    return scope
+
+
 def query_current(project: Path, query: str, audience: str, top_k: int, core) -> dict:
     if not isinstance(query, str) or not query.strip() or len(query) > 1000:
         raise RetrievalError("查询文本须为 1–1000 个字符")
@@ -127,6 +152,7 @@ def query_current(project: Path, query: str, audience: str, top_k: int, core) ->
         "audience": audience,
         "query": query.strip(),
         "retriever_id": "lexical-v1",
+        "evaluation_scope": evaluation_scope(project, manifest, audience, "lexical-v1", external=False),
         "answerability": "not_assessed",
         "hits": hits,
     }

@@ -52,6 +52,24 @@ def example_parts(template, key):
     return left, right
 
 
+# A decimal, including its sign and exponent, is one literal. A hyphen
+# between digits can delimit a range (8-10). Do not infer units or evaluate.
+_NUMBER = re.compile(r"(?:(?<!\d)[+−-])?(?:\d+(?:\.\d+)?|(?<!\w)\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def register_result(line, left, right, pinned_template, slots, key):
+    observed = line[len(left):len(line) - len(right)]
+    start = len(line) - len(right) - len(observed.lstrip())
+    end = len(left) + len(observed.rstrip())
+    if any(m.start() < start < m.end() or m.start() < end < m.end() for m in _NUMBER.finditer(line)):
+        raise ValueError(f"{key}: partial numeric result; include the complete number in {{answer}}")
+    for a, b, owner in slots:
+        if start < b and a < end and not (pinned_template and owner == pinned_template):
+            raise ValueError(f"{key}: multiple rules reuse one result; freeze the shared case explicitly or use distinct examples")
+    slots.append((start, end, pinned_template))
+    return observed
+
+
 def support_roles(rule):
     """Only explicitly named source lines are mandatory; other context may be broad."""
     roles = {}
@@ -193,16 +211,10 @@ def reconcile(inventory, frozen, expected_digest, readback, docs, facts):
             if len(hits) != 1:
                 raise ValueError(f"{key}: example missing or ambiguous in the actual candidate")
             n, line = hits[0]
-            end = len(line) - len(right)
-            # Use the same whitespace boundary for identity as for value comparison.
-            # Moving padding into the placeholder cannot create a second result.
-            observed = line[len(left):end]
-            slot = (answer["file"], n, end - len(observed.lstrip()), len(left) + len(observed.rstrip()))
-            # Distinct rules may intentionally share one worked result, but that
-            # decision must be made by the source reviewer, not after seeing it.
-            if slot in used_slots and not (pinned_template and used_slots[slot] == pinned_template):
-                raise ValueError(f"{key}: multiple rules reuse one result; freeze the shared case explicitly or use distinct examples")
-            used_slots[slot] = pinned_template
+            # Overlapping answers share one result, even when the spans differ.
+            # Only the source reviewer can predeclare an identical shared slot.
+            slots = used_slots.setdefault((answer["file"], n), [])
+            observed = register_result(line, left, right, pinned_template, slots, key)
         else:
             if answer["quote"] not in doc.body:
                 raise ValueError(f"{key}: quoted basis missing from the candidate body")
