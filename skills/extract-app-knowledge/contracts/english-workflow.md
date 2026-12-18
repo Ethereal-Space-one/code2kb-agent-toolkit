@@ -24,6 +24,8 @@ When the task asks about controls, their state meanings or interaction changes, 
 
 Establish existing fact IDs first, then opt into the single `## 界面交互规格` JSON section only when needed. Keep the literal heading and machine fields even in English output; do not create an empty placeholder section. Write reader-facing conclusions into the existing rules and FAQ files and keep source navigation in engineering content. Internal JSON is not a business retrieval corpus. The [synthetic source and expected-answer matrix](../../../conformance/ui-behavior/README.md) illustrate limited static behavior, not publication approval or observed production behavior.
 
+When controls share a label, trace each caller, passed arguments, submission scope and feedback in pinned source before drafting. Ask the same question with each page cue, then with neither cue: the last case should ask for a visible distinction without borrowing another page’s behavior. Reviewers should establish the expected behavior from source before reading the draft and answers. Bind the two page questions to separate sections; another section cannot supply the target’s evidence. See the [paired Export exercise](../../../conformance/retrieval/paired-export/README.md).
+
 ## Review and publish
 
 Use the [release contract](release.md). For policy review or independent verification, use the [review procedure](../references/发布与维护.md#从提取到模块批准).
