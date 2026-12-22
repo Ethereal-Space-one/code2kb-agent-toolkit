@@ -110,6 +110,72 @@ class CandidateAdapterTests(unittest.TestCase):
                     scoped = adapter("source", settings, scope="nested/pages.json", uniapp_manifest=".//./pages.json")
                     self.assertEqual(scoped["candidates"], report["candidates"])
 
+    def test_multiline_spring_routes_use_start_line_and_ignore_noncode(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+            git("init", "-q")
+            java = [
+                '/* @GetMapping("/retired") */',
+                'String sample = """',
+                '@GetMapping("/manual")',
+                '""";',
+                '// @PostMapping("/gone")',
+                '@org.springframework.web.bind.annotation.GetMapping(',
+                '  path /* ) */ = "/报价/{id}"',
+                ')',
+                '@PostMapping(value = "${route.name}")',
+                '@PutMapping("/quote/#{route()}")',
+                '@PatchMapping(',
+                '  value = Routes.BASE + "/suffix"',
+                ')',
+                '@DeleteMapping(path = "/literal(paren)")',
+                '@RequestMapping',
+                'public Object read() { return null; }',
+            ]
+            (repo / "Example.java").write_bytes("\r\n".join(java).encode())
+            (repo / "api.ts").write_text(
+                "const a={path:'/报价/{id}'};const b={path:'${route.name}'};const c={path:'/quote/#{route()}'};"
+                "const x={path:'/retired'};", encoding="utf-8")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "snapshot")
+            settings = {"path": str(repo), "commit": git("rev-parse", "HEAD")}
+            (repo / "Example.java").write_text('@PostMapping("/dirty")', encoding="utf-8")
+            report = scan_platform("source", settings)
+            routes = [item for item in report["candidates"] if item["kind"] == "java_route"]
+            self.assertEqual([(r["line"], r["status"]) for r in routes],
+                             [(6, "candidate"), (9, "unresolved"), (10, "unresolved"),
+                              (11, "unresolved"), (14, "candidate"), (15, "unresolved")])
+            self.assertEqual([r["expression"] for r in routes if r["status"] == "candidate"],
+                             ["/报价/{id}", "/literal(paren)"])
+            self.assertEqual([edge["to_candidate_id"] for edge in report["edges"]], [routes[0]["candidate_id"]])
+            self.assertEqual((report["schema_version"], report["adapter"]["version"]), ("0.2", "0.3"))
+
+    def test_legacy_scanner_counts_skipped_sources_without_reading_large_or_linked_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+            git("init", "-q")
+            for name, body in (("valid.java", b"// tiny"), ("large.java", b"x" * 80),
+                               ("encoding.ts", b"\xff"), ("binary.js", b"a\0b"), ("ignored.md", b"text")):
+                (repo / name).write_bytes(body)
+            (repo / "link.java").symlink_to("large.java")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "snapshot")
+            settings = {"path": str(repo), "commit": git("rev-parse", "HEAD")}
+            from validation.adapters.ts_java import git as fixed_git
+            with patch("validation.adapters.ts_java.MAX_BYTES", 64), patch(
+                "validation.adapters.ts_java.git", wraps=fixed_git
+            ) as calls:
+                report = scan("source", settings)
+            self.assertFalse(any(c.args[1] == "show" and c.args[2].endswith((":large.java", ":link.java"))
+                                 for c in calls.call_args_list))
+            self.assertEqual(report["coverage"], {"attempted_files": 5, "scanned_files": 1,
+                             "skipped": {"binary": 1, "non_regular": 1, "non_utf8": 1, "oversized": 1}})
+            self.assertEqual((report["schema_version"], report["unresolved"]), ("0.1", 0))
+
     def test_fixed_commit_candidates_and_unresolved_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
