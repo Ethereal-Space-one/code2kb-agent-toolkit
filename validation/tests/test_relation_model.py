@@ -494,6 +494,33 @@ class RelationGovernanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "检索扩展审计未通过"):
             workflow._verify(self.example.project, record, task)
 
+    def test_reevaluation_cannot_invalidate_bound_relation_release(self) -> None:
+        self.approve_mapping()
+        suite_path = self.example.project / "suite.json"
+        from test_retrieval import suite
+        original = suite()
+        suite_path.write_text(json.dumps(original), encoding="utf-8")
+        release_id = "relation-reevaluation"
+        result = self.example.run_cli("publish", "--release-id", release_id,
+                                      "--with-retrieval", "--retrieval-suite", str(suite_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        release = self.example.project / "发布"
+        def inventory():
+            return {p.relative_to(release).as_posix(): digest(p.read_bytes())
+                    for p in release.rglob("*") if p.is_file()}
+        before = inventory()
+        revised = dict(original, suite_id="other-suite")
+        suite_path.write_text(json.dumps(revised), encoding="utf-8")
+        result = self.example.run_cli("retrieval-evaluate", "--release-id", release_id,
+                                      "--suite", str(suite_path), "--output", "json")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("已绑定关系清单", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "failed")
+        self.assertEqual(inventory(), before)
+        for action in ("audit-release", "relation-audit", "retrieval-audit"):
+            audited = self.example.run_cli(action, "--release-id", release_id)
+            self.assertEqual(audited.returncode, 0, audited.stderr)
+
     def test_missing_pointer_and_malformed_frozen_mapping_fail_audit(self) -> None:
         self.approve_mapping()
         release_id = "relation-corruption"

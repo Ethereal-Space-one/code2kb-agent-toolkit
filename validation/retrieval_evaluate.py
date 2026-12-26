@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from collections import Counter
 import math
+import os
+import shutil
+import stat
+import tempfile
 from pathlib import Path
 import re
 
@@ -117,6 +121,11 @@ def same_unit_checks(case, relevant):
     return checks
 
 
+def finite_score(value) -> bool:
+    """Accept JSON integers at their native precision and finite floats only."""
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
 def evaluate_data(suite: dict, units: dict[str, dict], external: dict | None, corpus_sha256: str,
                   release_id: str | None = None, *, all_external_candidates: bool = False) -> dict:
     if not units:
@@ -135,7 +144,7 @@ def evaluate_data(suite: dict, units: dict[str, dict], external: dict | None, co
         allowed = [unit for unit in units.values() if audience == "engineering" or unit["meta"]["audience"] == "business"]
         if external:
             hits = external["cases"][case["case_id"]]
-            if not isinstance(hits, list) or any(not isinstance(hit, dict) or set(hit) != {"unit_id", "score"} or not isinstance(hit["unit_id"], str) or type(hit["score"]) not in (int, float) or not math.isfinite(hit["score"]) for hit in hits):
+            if not isinstance(hits, list) or any(not isinstance(hit, dict) or set(hit) != {"unit_id", "score"} or not isinstance(hit["unit_id"], str) or not finite_score(hit["score"]) for hit in hits):
                 raise RetrievalError("外部检索结果格式无效")
             all_ids = [hit["unit_id"] for hit in hits]
             if len(all_ids) != len(set(all_ids)) or any(unit_id not in units for unit_id in all_ids):
@@ -301,7 +310,130 @@ def diagnose_context(suite: dict, units: dict, external: dict, contexts: dict, c
             "corpus_sha256": corpus_sha256, "cases": cases}
 
 
+def _writable(path: Path, *, directory: bool = False) -> bool:
+    # Respect an explicitly read-only mode even if the current user can bypass it.
+    return bool(path.stat().st_mode & 0o222) and os.access(
+        path, os.W_OK | (os.X_OK if directory else 0))
+
+
+def check_evaluation_outputs(release_root: Path, release_id: str, *, external: bool) -> None:
+    """Reject unsafe or conflicting destinations before staging any report file."""
+    if (release_root.is_symlink() or not release_root.is_dir()
+            or not _writable(release_root, directory=True)):
+        raise RetrievalError("检索发布目录缺失、不可写或为符号链接")
+    output_paths = [
+        f"检索评测/{release_id}.json", f"检索评测/{release_id}.md",
+        f"检索评测/套件/{release_id}.json", f"检索清单/{release_id}.json", "当前检索版本.json",
+    ]
+    if external:
+        output_paths.append(f"检索评测/外部结果/{release_id}.json")
+    for local in output_paths:
+        path = release_root / local
+        nearest_existing = None
+        for parent in path.parents:
+            if parent == release_root:
+                nearest_existing = nearest_existing or parent
+                break
+            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+                raise RetrievalError(f"检索评测输出目录不安全或冲突：{parent.relative_to(release_root)}")
+            if parent.is_dir() and nearest_existing is None:
+                nearest_existing = parent
+        if nearest_existing is None or not _writable(nearest_existing, directory=True):
+            raise RetrievalError(f"检索评测输出目录不可写：{local}")
+        if path.is_symlink() or (path.exists() and (
+                not path.is_file() or path.stat().st_nlink > 1 or not _writable(path))):
+            raise RetrievalError(f"检索评测输出文件不安全、不可写或冲突：{local}")
+
+
+def _matches_output(path: Path, expected: bytes | None, release_root: Path) -> bool:
+    if any(parent.is_symlink() for parent in (path, *path.parents)
+           if parent == release_root or release_root in parent.parents):
+        return False
+    if expected is None:
+        return not path.exists()
+    return path.is_file() and path.stat().st_nlink == 1 and path.read_bytes() == expected
+
+
+def _install_evaluation_outputs(release_root: Path, outputs: dict[Path, bytes | None]) -> None:
+    """Stage all output bytes and restore the previous files on ordinary I/O failure."""
+    stage = Path(tempfile.mkdtemp(prefix=".检索评测待替换-", dir=release_root))
+    originals = {}
+    replacements = {}
+    created_dirs = []
+    installed = []
+    keep_stage = False
+    try:
+        for number, (path, data) in enumerate(outputs.items()):
+            backup = stage / f"{number}.before" if path.is_file() else None
+            if backup is not None:
+                shutil.copy2(path, backup)
+            originals[path] = backup
+            if data is not None:
+                replacement = stage / f"{number}.after"
+                replacement.write_bytes(data)
+                if backup is not None:
+                    replacement.chmod(stat.S_IMODE(backup.stat().st_mode))
+                replacements[path] = replacement
+        # Keep a local recovery map if rollback itself fails.
+        (stage / "backup-map.json").write_bytes(json_bytes({
+            path.relative_to(release_root).as_posix(): backup.name if backup else None
+            for path, backup in originals.items()
+        }))
+        for path, data in outputs.items():
+            backup = originals[path]
+            if not _matches_output(path, backup.read_bytes() if backup is not None else None, release_root):
+                raise RetrievalError(f"检索评测输出已被外部修改：{path.relative_to(release_root)}")
+            if data is None and backup is None:
+                continue
+            missing_parents = []
+            parent = path.parent
+            while not parent.exists():
+                missing_parents.append(parent)
+                parent = parent.parent
+            for parent in reversed(missing_parents):
+                parent.mkdir()
+                created_dirs.append(parent)
+            if data is None:
+                path.unlink()
+            else:
+                os.replace(replacements[path], path)
+            installed.append(path)
+    except BaseException:
+        try:
+            # Do not overwrite/remove an output that no longer matches our write.
+            for path in installed:
+                if not _matches_output(path, outputs[path], release_root):
+                    raise OSError(f"评测输出在恢复前已发生外部变化：{path.relative_to(release_root)}")
+            for path in reversed(installed):
+                backup = originals[path]
+                if backup is None:
+                    path.unlink()
+                else:
+                    # Preserve the original backup for manual recovery if a
+                    # later rollback operation fails.
+                    restore = backup.with_suffix(".restore")
+                    shutil.copy2(backup, restore)
+                    os.replace(restore, path)
+            for directory in reversed(created_dirs):
+                directory.rmdir()
+        except OSError as rollback_error:
+            keep_stage = True
+            raise RetrievalError(f"检索评测恢复失败；保留原始备份供人工复核：{stage}") from rollback_error
+        raise
+    finally:
+        if not keep_stage:
+            shutil.rmtree(stage)
+
+
 def evaluate_in_release(release_root: Path, release_id: str, suite_path: Path, external_path: Path | None = None) -> dict:
+    # Relations bind the complete retrieval manifest, including evaluation.
+    # Re-evaluation in place would invalidate the frozen relation release.
+    relation_paths = (release_root / "当前关系版本.json",
+                      release_root / "关系清单" / f"{release_id}.json",
+                      release_root / "关系输入" / release_id)
+    if any(path.exists() or path.is_symlink() for path in relation_paths):
+        raise RetrievalError("当前发布已绑定关系清单；检索评测须随新发布一起生成")
+    check_evaluation_outputs(release_root, release_id, external=external_path is not None)
     manifest_path = release_root / "检索清单" / f"{release_id}.json"
     manifest = strict_json(manifest_path)
     if manifest.get("release_id") != release_id:
@@ -311,19 +443,17 @@ def evaluate_in_release(release_root: Path, release_id: str, suite_path: Path, e
     corpus_sha256 = digest(json_bytes(manifest["views"]))
     external = strict_json(external_path) if external_path else None
     report = evaluate_data(suite, units, external, corpus_sha256, release_id)
-    report.update({"release_id": release_id, "manifest_units_sha256": digest(json_bytes(manifest["units"])), "suite_sha256": digest(suite_path.read_bytes())})
+    suite_bytes = suite_path.read_bytes()
+    report.update({"release_id": release_id, "manifest_units_sha256": digest(json_bytes(manifest["units"])), "suite_sha256": digest(suite_bytes)})
     report_path = release_root / "检索评测" / f"{release_id}.json"
-    report_path.parent.mkdir(parents=True, exist_ok=True)
     markdown_path = release_root / "检索评测" / f"{release_id}.md"
     suite_copy = release_root / "检索评测" / "套件" / f"{release_id}.json"
-    suite_copy.parent.mkdir(parents=True, exist_ok=True)
-    suite_copy.write_bytes(suite_path.read_bytes())
+    outputs = {suite_copy: suite_bytes}
     external_copy = None
     if external_path:
         external_copy = release_root / "检索评测" / "外部结果" / f"{release_id}.json"
-        external_copy.parent.mkdir(parents=True, exist_ok=True)
-        external_copy.write_bytes(external_path.read_bytes())
-    report_path.write_bytes(json_bytes(report))
+        outputs[external_copy] = external_path.read_bytes()
+    outputs[report_path] = json_bytes(report)
     summary = report["summary"]
     markdown = [f"# 检索评测：{release_id}", "", f"- 问题集：{suite['suite_id']}",
                 f"- 受众：{suite['audience']}", f"- 检索器：{report['retriever_id']}", f"- 门禁：{report['gate_status']}",
@@ -374,17 +504,19 @@ def evaluate_in_release(release_root: Path, release_id: str, suite_path: Path, e
             found = ", ".join(check["retrieved_unit_ids"]) or "未绑定，需复核"
             markdown.append(f"- 独立诊断 · 同单元组 #{check['group']}：{found}（不计入门禁；未评测上下文）")
         markdown.append("")
-    markdown_path.write_text("\n".join(markdown), encoding="utf-8")
-    manifest["evaluation"] = {"suite_id": suite["suite_id"], "suite_path": f"发布/检索评测/套件/{release_id}.json", "suite_sha256": report["suite_sha256"], "report_path": f"发布/检索评测/{release_id}.json", "report_sha256": digest(report_path.read_bytes()), "report_markdown_path": f"发布/检索评测/{release_id}.md", "report_markdown_sha256": digest(markdown_path.read_bytes()), "external_results_path": f"发布/检索评测/外部结果/{release_id}.json" if external_copy else None, "external_results_sha256": digest(external_copy.read_bytes()) if external_copy else None, "retriever_id": report["retriever_id"], "corpus_sha256": corpus_sha256}
+    outputs[markdown_path] = "\n".join(markdown).encode("utf-8")
+    manifest["evaluation"] = {"suite_id": suite["suite_id"], "suite_path": f"发布/检索评测/套件/{release_id}.json", "suite_sha256": report["suite_sha256"], "report_path": f"发布/检索评测/{release_id}.json", "report_sha256": digest(outputs[report_path]), "report_markdown_path": f"发布/检索评测/{release_id}.md", "report_markdown_sha256": digest(outputs[markdown_path]), "external_results_path": f"发布/检索评测/外部结果/{release_id}.json" if external_copy else None, "external_results_sha256": digest(outputs[external_copy]) if external_copy else None, "retriever_id": report["retriever_id"], "corpus_sha256": corpus_sha256}
     manifest["gate_status"] = report["gate_status"]
-    manifest_path.write_bytes(json_bytes(manifest))
+    outputs[manifest_path] = json_bytes(manifest)
     pointer_path = release_root / "当前检索版本.json"
     if report["gate_status"] == "passed":
         pointer = {"retrieval_schema_version": "0.1", "release_id": release_id,
                    "base_registry_sha256": manifest["base_registry_sha256"],
                    "manifest_path": f"发布/检索清单/{release_id}.json",
-                   "manifest_sha256": digest(manifest_path.read_bytes())}
-        pointer_path.write_bytes(json_bytes(pointer))
-    elif pointer_path.exists():
-        pointer_path.unlink()
+                   "manifest_sha256": digest(outputs[manifest_path])}
+        outputs[pointer_path] = json_bytes(pointer)
+    else:
+        outputs[pointer_path] = None
+    check_evaluation_outputs(release_root, release_id, external=external_path is not None)
+    _install_evaluation_outputs(release_root, outputs)
     return report

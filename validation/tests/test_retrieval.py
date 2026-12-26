@@ -625,6 +625,176 @@ class RetrievalTests(unittest.TestCase):
         self.assertFalse((release / "当前检索版本.json").exists())
         self.assertNotEqual(self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test").returncode, 0)
 
+    def test_evaluation_rejects_conflicting_output_before_any_write(self):
+        self.publish()
+        release = self.build()
+        reports = release / "检索评测"
+        sentinel = self.project / "unrelated.txt"
+        sentinel.write_bytes(b"unchanged")
+        redirected = self.project / "redirected-reports"
+        redirected.mkdir()
+        (redirected / "retrieval-test.md").write_bytes(b"unchanged")
+        manifest = release / "检索清单/retrieval-test.json"
+        before = manifest.read_bytes()
+        args = ("retrieval-evaluate", "--release-id", "retrieval-test", "--suite", str(self.suite_path),
+                "--output", "json")
+        for case in ("directory-symlink", "file-symlink", "file-hardlink", "file-is-directory"):
+            with self.subTest(case=case):
+                path = reports / "retrieval-test.md"
+                if case == "directory-symlink":
+                    reports.symlink_to(redirected, target_is_directory=True)
+                else:
+                    reports.mkdir()
+                    if case == "file-symlink":
+                        path.symlink_to(sentinel)
+                    elif case == "file-hardlink":
+                        import os
+                        os.link(sentinel, path)
+                    else:
+                        path.mkdir()
+                result = self.fixture.run_cli(*args)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["status"], "failed")
+                self.assertEqual(sentinel.read_bytes(), b"unchanged")
+                self.assertEqual((redirected / "retrieval-test.md").read_bytes(), b"unchanged")
+                self.assertEqual(manifest.read_bytes(), before)
+                self.assertFalse((release / "当前检索版本.json").exists())
+                if case == "directory-symlink":
+                    self.assertEqual(set(redirected.iterdir()), {redirected / "retrieval-test.md"})
+                    reports.unlink()
+                else:
+                    self.assertEqual(set(reports.iterdir()), {path})
+                    path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink()
+                    reports.rmdir()
+        # Fixing the path conflict is enough to resume; no stale report exists.
+        result = self.fixture.run_cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test").returncode, 0)
+        # A normal release without relations remains eligible for a new evaluation.
+        revised = dict(suite(), suite_id="other-suite")
+        fixtures.write(self.suite_path, json.dumps(revised))
+        result = self.fixture.run_cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["result"]["suite_id"], "other-suite")
+        audited = self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test")
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+
+    def test_evaluation_read_only_conflicts_preserve_previous_receipt(self):
+        self.publish()
+        release = self.build()
+        args = ("retrieval-evaluate", "--release-id", "retrieval-test", "--suite", str(self.suite_path),
+                "--output", "json")
+        def state():
+            return {p.relative_to(release).as_posix(): (digest(p.read_bytes()) if p.is_file() else None)
+                    for p in release.rglob("*")}
+        reports = release / "检索评测"
+        reports.mkdir()
+        reports.chmod(0o555)
+        try:
+            before = state()
+            result = self.fixture.run_cli(*args)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("不可写", result.stderr)
+            self.assertEqual(state(), before)
+        finally:
+            reports.chmod(0o755)
+        self.assertEqual(self.fixture.run_cli(*args).returncode, 0)
+        revised = dict(suite(), suite_id="other-suite")
+        fixtures.write(self.suite_path, json.dumps(revised))
+        for path in (reports / "retrieval-test.md", reports / "套件"):
+            with self.subTest(path=path.name):
+                mode = path.stat().st_mode & 0o777
+                path.chmod(0o555 if path.is_dir() else 0o444)
+                try:
+                    before = state()
+                    result = self.fixture.run_cli(*args)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("不可写", result.stderr)
+                    self.assertEqual(state(), before)
+                    audited = self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test")
+                    self.assertEqual(audited.returncode, 0, audited.stderr)
+                finally:
+                    path.chmod(mode)
+        self.assertEqual(self.fixture.run_cli(*args).returncode, 0)
+
+    def test_evaluation_rolls_back_ordinary_mid_install_failure(self):
+        self.publish()
+        release = self.build()
+        args = ("--release-id", "retrieval-test", "--suite", str(self.suite_path), "--output", "json")
+        def state():
+            return {p.relative_to(release).as_posix(): (digest(p.read_bytes()) if p.is_file() else None)
+                    for p in release.rglob("*")}
+        # Actual CLI handler in a separate interpreter, with a one-shot
+        # OSError before a specific replace. No production I/O is involved.
+        driver = """
+import sys
+from pathlib import Path
+from validation import knowledge, retrieval_evaluate
+target = Path(sys.argv[1])
+replace = retrieval_evaluate.os.replace
+failed = False
+def fail_once(source, destination):
+    global failed
+    if not failed and Path(destination) == target:
+        failed = True
+        raise OSError("injected ordinary write failure")
+    return replace(source, destination)
+retrieval_evaluate.os.replace = fail_once
+sys.argv = ["code2kb", "retrieval-evaluate", *sys.argv[2:]]
+raise SystemExit(knowledge.main())
+"""
+        for initial, target in (
+            (True, release / "检索评测/retrieval-test.md"),
+            (False, release / "当前检索版本.json"),
+        ):
+            with self.subTest(initial=initial):
+                if not initial:
+                    self.assertEqual(self.fixture.run_cli("retrieval-evaluate", *args).returncode, 0)
+                    fixtures.write(self.suite_path, json.dumps(dict(suite(), suite_id="other-suite")))
+                before = state()
+                result = subprocess.run([sys.executable, "-B", "-c", driver, str(target),
+                                         "--project-root", str(self.project), *args],
+                                        cwd=Path(__file__).resolve().parents[2], text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("injected ordinary write failure", result.stderr)
+                self.assertEqual(json.loads(result.stdout)["status"], "failed")
+                self.assertEqual(state(), before)
+                if not initial:
+                    audited = self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test")
+                    self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertEqual(self.fixture.run_cli("retrieval-evaluate", *args).returncode, 0)
+
+    def test_external_score_validation_preserves_cli_contract(self):
+        self.publish()
+        release = self.build()
+        manifest = json.loads((release / "检索清单/retrieval-test.json").read_text())
+        uid = next(item["unit_id"] for item in manifest["units"] if item["audience"] == "business"
+                   and "这是用户能看到的操作说明" in read_unit(self.project / item["path"])[1])
+        path = self.project / "results.json"
+        case_id = "order-explanation"
+        external = {
+            "schema_version": "0.1", "suite_id": "public-test", "retriever_id": "outside-test",
+            "corpus_sha256": digest(json_bytes(manifest["views"])), "cases": {case_id: []},
+        }
+        args = ("retrieval-evaluate", "--release-id", "retrieval-test", "--suite", str(self.suite_path),
+                "--results", str(path), "--output", "json")
+        for score in (1.0, 10**309, -(10**309), float("inf"), float("nan"), True, "1"):
+            with self.subTest(score=score):
+                external["cases"][case_id] = [{"unit_id": uid, "score": score}]
+                fixtures.write(path, json.dumps(external))
+                result = self.fixture.run_cli(*args)
+                self.assertNotIn("Traceback", result.stderr)
+                envelope = json.loads(result.stdout)
+                if type(score) is int or score == 1.0 and type(score) is float:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(envelope["result"]["cases"][0]["hits"], [uid])
+                    self.assertEqual(envelope["status"], "completed")
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(envelope["status"], "failed")
+                    self.assertIsNotNone(envelope["error_code"])
+                    self.assertIn("外部检索结果格式无效", result.stderr)
+
     def test_external_audience_leakage_and_wrong_corpus(self):
         self.publish()
         release = self.build()
