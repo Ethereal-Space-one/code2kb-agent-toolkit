@@ -1019,6 +1019,146 @@ raise SystemExit(knowledge.main())
                 "reason": "whole_source_kept_to_preserve_answer_boundaries", "review_required": True,
             }])
 
+    def test_cli_retrieval_keeps_fenced_examples_in_their_real_section(self):
+        source = self.fixture.module / "技术实现.md"
+        sample = (
+            "## DiagnosticRunbook\n\n"
+            "Keep both preparation and verification.\n\n"
+            "````sh\n"
+            "## prepare mock\n"
+            "printf '%s' ready\n"
+            "```\n"
+            "## verify mock\n"
+            "printf '%s' verified\n"
+            "````\n\n"
+            "## IndependentQuery\n\nOnly read the receipt.\n"
+        )
+        fixtures.write(source, source.read_text(encoding="utf-8") + "\n" + sample)
+        fixtures.finalize_fixture(self.project, "example.order.query")
+        self.publish()
+        release = self.build()
+        result = self.fixture.run_cli("retrieval-evaluate", "--release-id", "retrieval-test",
+                                      "--suite", str(self.suite_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        audit = self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test")
+        self.assertEqual(audit.returncode, 0, audit.stderr)
+        result = self.fixture.run_cli("retrieval-query", "--audience", "engineering",
+                                      "--query", "DiagnosticRunbook", "--top-k", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hit, = json.loads(result.stdout)["hits"]
+        self.assertEqual(hit["topic"], "DiagnosticRunbook")
+        self.assertIn(sample.split("\n\n## IndependentQuery")[0].split("\n\n", 1)[1], hit["text"])
+        self.assertNotIn("Only read the receipt.", hit["text"])
+        manifest = json.loads((release / "检索清单/retrieval-test.json").read_text(encoding="utf-8"))
+        topics = {unit["topic"] for unit in manifest["units"]}
+        self.assertIn("IndependentQuery", topics)
+        self.assertFalse(topics & {"prepare mock", "verify mock"})
+
+    def test_cli_retrieval_accepts_longer_closing_fence_with_literal_links(self):
+        source = self.fixture.module / "技术实现.md"
+        sample = "## LiteralMarkdown\n\n~~~text\n[example](#literalmarkdown)\n~~~~\n"
+        fixtures.write(source, source.read_text(encoding="utf-8") + "\n" + sample)
+        fixtures.finalize_fixture(self.project, "example.order.query")
+        self.publish()
+        self.build()
+        result = self.fixture.run_cli("retrieval-evaluate", "--release-id", "retrieval-test",
+                                      "--suite", str(self.suite_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        audit = self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test")
+        self.assertEqual(audit.returncode, 0, audit.stderr)
+        result = self.fixture.run_cli("retrieval-query", "--audience", "engineering",
+                                      "--query", "LiteralMarkdown", "--top-k", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hit, = json.loads(result.stdout)["hits"]
+        self.assertIn("~~~text\n[example](#literalmarkdown)\n~~~~", hit["text"])
+
+    def test_cli_retrieval_closes_eof_fence_before_its_generated_sources(self):
+        source = self.fixture.module / "技术实现.md"
+        sample = "## EofExample\n\n~~~~text\n[example](#eofexample)\n~~~\n## NotASection\n[other](#other)\n"
+        fixtures.write(source, source.read_text(encoding="utf-8") + "\n" + sample)
+        fixtures.finalize_fixture(self.project, "example.order.query")
+        self.publish()
+        self.build()
+        for args in (("retrieval-evaluate", "--release-id", "retrieval-test",
+                      "--suite", str(self.suite_path)),
+                     ("retrieval-audit", "--release-id", "retrieval-test")):
+            result = self.fixture.run_cli(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.fixture.run_cli("retrieval-query", "--audience", "engineering",
+                                      "--query", "EofExample", "--top-k", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hit, = json.loads(result.stdout)["hits"]
+        self.assertEqual(hit["topic"], "EofExample")
+        self.assertIn(sample.split("\n\n", 1)[1].rstrip() + "\n~~~~\n\n## 出处", hit["text"])
+
+    def test_fence_literal_and_live_link_boundaries_agree(self):
+        source = self.fixture.module / "技术实现.md"
+        literal = "[mock](#inside)"
+        active = "[live](#outside)"
+        for code in (f"~~~~text\n{literal}\n~~~\n````\n~~~~~",
+                     f"~~~\r\n{literal}\r\n~~~~\r",
+                     f"```md\n{literal}\n````"):
+            with self.subTest(code=code):
+                rewritten, _ = prepare_content(code + "\n" + active, source, self.project)
+                self.assertIn(code, rewritten)
+                self.assertNotIn(active, rewritten)
+        # A backtick in a backtick-fence information string is invalid, so
+        # the ordinary link on its next line still needs its source target.
+        invalid = "```md `bad`\n" + active + "\n```"
+        rewritten, _ = prepare_content(invalid, source, self.project)
+        self.assertNotIn(active, rewritten)
+        for code in (f"~~~md\n{literal}", f"~~~~\n{literal}\n~~~"):
+            self.assertEqual(prepare_content(code, source, self.project), (code, None))
+
+    def test_cli_retrieval_does_not_promote_indented_code_into_fence(self):
+        path = self.fixture.module / "技术实现.md"
+        sample = "## IndentedExample\n\n    ~~~\n\n[ordinary](#indentedexample)\n"
+        fixtures.write(path, path.read_text(encoding="utf-8") + "\n" + sample)
+        fixtures.finalize_fixture(self.project, "example.order.query")
+        self.publish()
+        self.build()
+        result = self.fixture.run_cli("retrieval-evaluate", "--release-id", "retrieval-test",
+                                      "--suite", str(self.suite_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.fixture.run_cli("retrieval-query", "--audience", "engineering",
+                                      "--query", "IndentedExample", "--top-k", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hit, = json.loads(result.stdout)["hits"]
+        self.assertIn("\n    ~~~\n\n[ordinary](", hit["text"])
+        self.assertNotIn("[ordinary](#indentedexample)", hit["text"])
+        self.assertTrue("技术实现.md#indentedexample)" in hit["text"])
+
+    def test_cli_retrieval_retains_eof_code_whitespace_and_real_line_boundaries(self):
+        path = self.fixture.module / "技术实现.md"
+        code = "~~~text\nline with trailing spaces  \n~~~\v\n~~~\u2003\n~~~\u00a0\n\n"
+        fixtures.write(path, path.read_text(encoding="utf-8") + "\n## FenceWhitespace\n\n" + code)
+        fixtures.finalize_fixture(self.project, "example.order.query")
+        self.publish()
+        self.build()
+        result = self.fixture.run_cli("retrieval-evaluate", "--release-id", "retrieval-test",
+                                      "--suite", str(self.suite_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.fixture.run_cli("retrieval-audit", "--release-id", "retrieval-test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.fixture.run_cli("retrieval-query", "--audience", "engineering",
+                                      "--query", "FenceWhitespace", "--top-k", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hit, = json.loads(result.stdout)["hits"]
+        published = next((self.project / "发布/研发版").rglob("技术实现.md")).read_text(encoding="utf-8")
+        self.assertTrue(published.endswith(code))
+        self.assertIn(code + "~~~\n\n## 出处", hit["text"])
+
+    def test_fenced_sample_does_not_turn_into_metadata_or_shared_context(self):
+        body = ("# Sample\n\n## Real answer\n\n~~~text\n"
+                "## 适用条件\n# Literal title\n~~~\n\n"
+                "## Another answer\n\nActual second answer.\n")
+        sections = index_sections(body, "技术实现.md")
+        self.assertEqual([title for title, _, _ in sections], ["Real answer", "Another answer"])
+        self.assertIn("## 适用条件\n# Literal title", sections[0][1])
+        self.assertNotIn("适用条件", sections[0][2])
+
     def test_nested_question_keeps_parent_condition(self):
         sections = index_sections(
             "# 订单查询\n\n## 查询结果\n\n仅限已登录用户。\n\n"

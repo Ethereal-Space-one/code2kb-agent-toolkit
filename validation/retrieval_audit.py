@@ -6,9 +6,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 try:
-    from .retrieval_model import AUDIENCES, LITERAL_OR_LINK, RetrievalError, contained_file, digest, inventory, json_bytes, markdown_destination, read_unit, strict_json, SHA
+    from .retrieval_model import AUDIENCES, markdown_matches, RetrievalError, contained_file, digest, inventory, json_bytes, markdown_destination, read_unit, strict_json, SHA
 except ImportError:
-    from retrieval_model import AUDIENCES, LITERAL_OR_LINK, RetrievalError, contained_file, digest, inventory, json_bytes, markdown_destination, read_unit, strict_json, SHA
+    from retrieval_model import AUDIENCES, markdown_matches, RetrievalError, contained_file, digest, inventory, json_bytes, markdown_destination, read_unit, strict_json, SHA
 
 
 MANIFEST_FIELDS = {
@@ -69,7 +69,7 @@ def audit_in_release(release_root: Path, release_id: str, *, require_ready: bool
         base_files = registry["views"][entry["audience"]]["files"]
         if any(source not in base_files for source in entry["source_documents"]):
             raise RetrievalError("检索单元出处不在基础发布中")
-        for match in LITERAL_OR_LINK.finditer(body):
+        for match in markdown_matches(body):
             if not match["target"]:
                 continue  # literal
             target = markdown_destination(match["target"])
