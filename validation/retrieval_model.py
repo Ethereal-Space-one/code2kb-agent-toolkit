@@ -57,13 +57,64 @@ def markdown_destination(raw: str) -> str:
     return target
 
 
-# Scan literal Markdown before links. Code examples may contain comparisons,
-# ranges or even link syntax; none of those should acquire a file dependency.
+# A single top-level fence scanner defines the boundary used for headings,
+# rewriting and audit. File reads normalize line endings; CRLF is also
+# accepted here for callers that supply an in-memory string.
+FENCE = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})([^\r\n]*)")
+
+
+def fenced_spans(text: str):
+    opening = None
+    for match in FENCE.finditer(text):
+        marker, rest = match.groups()
+        if opening is None:
+            if marker.startswith("`") and "`" in rest:
+                continue  # a backtick info string cannot contain backticks
+            opening = (marker, match.start())
+        elif (marker[0] == opening[0][0] and len(marker) >= len(opening[0])
+              and not rest.strip(" \t")):
+            yield opening[1], match.end(), opening[0], True
+            opening = None
+    if opening is not None:
+        yield opening[1], len(text), opening[0], False
+
+
+def close_eof_fence(text: str) -> str:
+    """A source's EOF can close a fence; an embedded unit needs a delimiter."""
+    for _, _, marker, closed in fenced_spans(text):
+        if not closed:
+            return text + ("" if text.endswith("\n") else "\n") + marker
+    return text
+
+
+# Scan inline code before links. Fenced code is already excluded by the
+# shared scanner, including a fence without an explicit closing delimiter.
 LITERAL_OR_LINK = re.compile(
-    r"(?m)^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n(?s:.*?)^ {0,3}(?P=fence)[ \t]*$"
-    r"|(?<![`\\])(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)"
+    r"(?<![`\\])(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)"
     r"|(?<!!)\[(?P<label>[^\]]+)\]\((?P<target>[^)]+)\)"
 )
+
+
+def markdown_matches(text: str):
+    """Yield inline literal/link matches outside fenced blocks."""
+    pos = 0
+    for start, end, _, _ in fenced_spans(text):
+        yield from LITERAL_OR_LINK.finditer(text, pos, start)
+        pos = end
+    yield from LITERAL_OR_LINK.finditer(text, pos)
+
+
+def transform_markdown(text: str, replacement, *, keep_fences: bool = True) -> str:
+    pieces = []
+    pos = 0
+    for start, end, _, _ in fenced_spans(text):
+        pieces.append(LITERAL_OR_LINK.sub(replacement, text[pos:start]))
+        if keep_fences:
+            pieces.append(text[start:end])
+        pos = end
+    pieces.append(LITERAL_OR_LINK.sub(replacement, text[pos:]))
+    return "".join(pieces)
+
 
 DEPENDENT_MARKER = re.compile(r"\[|<[!?/a-zA-Z]")
 
@@ -80,7 +131,7 @@ def source_dependent(text: str) -> bool:
             return ""
         return match[0]
 
-    residual = LITERAL_OR_LINK.sub(consume, text)
+    residual = transform_markdown(text, consume, keep_fences=False)
     return DEPENDENT_MARKER.search(residual) is not None
 
 
@@ -107,7 +158,9 @@ def contained_file(root: Path, relative: str) -> Path:
 def read_unit(path: Path) -> tuple[dict[str, str], str]:
     if path.is_symlink() or path.stat().st_size > MAX_UNIT_BYTES:
         raise RetrievalError(f"检索单元过大或为符号链接：{path}")
-    lines = path.read_text(encoding="utf-8").splitlines()
+    # read_text normalizes CR/LF; splitlines would also reinterpret VT/FF and
+    # other literal Unicode characters as new Markdown lines.
+    lines = path.read_text(encoding="utf-8").split("\n")
     if not lines or lines[0] != "---":
         raise RetrievalError(f"检索单元缺少 front matter：{path}")
     try:

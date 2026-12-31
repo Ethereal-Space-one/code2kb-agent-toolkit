@@ -13,10 +13,10 @@ from urllib.parse import unquote
 
 try:
     from . import content_language
-    from .retrieval_model import AUDIENCES, LITERAL_OR_LINK, SCHEMA, RetrievalError, digest, inventory, json_bytes, markdown_destination, read_unit, render_unit, source_dependent, strict_json
+    from .retrieval_model import AUDIENCES, SCHEMA, close_eof_fence, fenced_spans, transform_markdown, RetrievalError, digest, inventory, json_bytes, markdown_destination, read_unit, render_unit, source_dependent, strict_json
 except ImportError:
     import content_language
-    from retrieval_model import AUDIENCES, LITERAL_OR_LINK, SCHEMA, RetrievalError, digest, inventory, json_bytes, markdown_destination, read_unit, render_unit, source_dependent, strict_json
+    from retrieval_model import AUDIENCES, SCHEMA, close_eof_fence, fenced_spans, transform_markdown, RetrievalError, digest, inventory, json_bytes, markdown_destination, read_unit, render_unit, source_dependent, strict_json
 
 
 SOURCE_ORDER = {
@@ -75,8 +75,31 @@ GENERIC_TITLES = {"说明", "概述", "适用条件", "已确认的适用条件"
 SHARED_CONTEXT_TITLES = {"适用条件", "已确认的适用条件", "回答边界", "尚不能确定的结果"}
 
 
+def heading_matches(body: str, pattern=HEADING):
+    """Yield existing ATX heading matches, excluding fenced example text."""
+    spans = iter(fenced_spans(body))
+    span = next(spans, None)
+    for match in pattern.finditer(body):
+        while span is not None and match.start() >= span[1]:
+            span = next(spans, None)
+        if span is None or match.start() < span[0]:
+            yield match
+
+
+def section_text(text: str) -> str:
+    # Keep first-line indentation and the content of nonblank lines.
+    # Unicode whitespace is not a Markdown blank line or fence delimiter.
+    text = re.sub(r"\A(?:[ \t]*\r?\n)+", "", text)
+    if any(not closed for _, _, _, closed in fenced_spans(text)):
+        return text  # every byte through the source EOF belongs to the code
+    lines = text.split("\n")
+    while lines and not lines[-1].strip(" \t\r"):
+        lines.pop()
+    return "\n".join(lines)
+
+
 def sections(body: str, filename: str):
-    all_headings = list(HEADING.finditer(body))
+    all_headings = list(heading_matches(body))
     matches = []
     for match in all_headings:
         level = len(match[0]) - len(match[0].lstrip("#"))
@@ -89,13 +112,13 @@ def sections(body: str, filename: str):
         matches = [match for match in all_headings if len(match[0]) - len(match[0].lstrip("#")) == 3]
     for index, match in enumerate(matches):
         title = match[1].strip().strip("：:")
-        content = body[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(body)].strip()
+        content = section_text(body[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(body)])
         if not content or title in {"目录", "事实编号对照", "索引", "接口索引", "方法索引"} or title.casefold() in content_language.INDEX_EN:
             continue
         # Nested headings carry the enclosing topic; do not turn an empty heading into a unit.
         yield title, content
     if not matches and body.strip():
-        content = re.sub(r"\A# .+\n", "", body).strip()
+        content = section_text(re.sub(r"\A# .+\n", "", body))
         if content:
             yield filename.removesuffix(".md"), content
 
@@ -105,15 +128,15 @@ def index_sections(body: str, filename: str) -> list[tuple[str, str, list[str]]]
     original = list(sections(body, filename))
     if not original:
         return []
-    headings = [match[1].strip().strip("：:") for match in HEADING.finditer(body)]
+    headings = [match[1].strip().strip("：:") for match in heading_matches(body)]
     if any(title in SHARED_CONTEXT_TITLES or title.casefold() in content_language.SHARED_EN for title in headings):
         # A rule or exception in a sibling section cannot safely be assigned to
         # one answer by a lexical parser. Keep the whole source instead.
-        title_match = FIRST_HEADING.search(body)
+        title_match = next(heading_matches(body, FIRST_HEADING), None)
         title = title_match[1].strip() if title_match else filename.removesuffix(".md")
-        return [(title, body.strip(), list(dict.fromkeys(headings)))]
+        return [(title, section_text(body), list(dict.fromkeys(headings)))]
     selected = []
-    for match in HEADING.finditer(body):
+    for match in heading_matches(body):
         level = len(match[0]) - len(match[0].lstrip("#"))
         title = match[1].strip().strip("：:")
         is_question = bool(re.match(r"(?:问|Q\d*)[:：]|.*[？?]$", title, flags=re.I))
@@ -124,12 +147,16 @@ def index_sections(body: str, filename: str) -> list[tuple[str, str, list[str]]]
         return [(title, content, [title]) for title, content in original]
     results = []
     # Text before the first section applies to every extracted answer as well.
-    document_intro = FIRST_HEADING.sub("", body[:selected[0][0].start()], count=1).strip()
+    document_intro = body[:selected[0][0].start()]
+    first = next(heading_matches(document_intro, FIRST_HEADING), None)
+    if first:
+        document_intro = document_intro[:first.start()] + document_intro[first.end():]
+    document_intro = section_text(document_intro)
     parent_title = ""
     parent_intro = ""
     for index, (match, level, title) in enumerate(selected):
         end = selected[index + 1][0].start() if index + 1 < len(selected) else len(body)
-        content = body[match.end():end].strip()
+        content = section_text(body[match.end():end])
         if level == 2:
             parent_title, parent_intro = title, content
             has_children = index + 1 < len(selected) and selected[index + 1][1] == 3
@@ -145,7 +172,7 @@ def index_sections(body: str, filename: str) -> list[tuple[str, str, list[str]]]
 
 
 def readable_module_title(body: str, filename: str) -> str:
-    match = FIRST_HEADING.search(body)
+    match = next(heading_matches(body, FIRST_HEADING), None)
     if not match:
         return filename.removesuffix(".md")
     title = match[1].strip()
@@ -194,7 +221,7 @@ def prepare_content(content: str, source: Path, unit_dir: Path) -> tuple[str, Pa
             rewritten = f"<{rewritten}>"
         return f"[{match['label']}]({rewritten})"
 
-    rewritten = LITERAL_OR_LINK.sub(rewrite, content)
+    rewritten = transform_markdown(content, rewrite)
     return rewritten, source if unresolved or source_dependent(rewritten) else None
 
 
@@ -287,6 +314,8 @@ def build_in_release(release_root: Path, release_id: str, profile: str, generate
                             original["path"].write_bytes(render_unit(old_meta, old_body))
                         duplicates.append({"audience": audience, "module_id": module_id, "source": source_local, "same_as": original["source"]})
                         continue
+                    # Preserve code bytes; close an EOF fence before appending our metadata.
+                    rewritten = close_eof_fence(rewritten)
                     if context in generic_units:
                         original = generic_units[context]
                         destination = original["path"]
@@ -411,7 +440,7 @@ def coverage_report(registry: dict, retrieval: dict, release_root: Path | None =
             for path in sorted(indexed):
                 source = release_root / ("业务版" if audience == "business" else "研发版") / path
                 _, body = source_meta(source)
-                shared = sorted({match[1].strip().strip("：:") for match in HEADING.finditer(body)} & SHARED_CONTEXT_TITLES)
+                shared = sorted({match[1].strip().strip("：:") for match in heading_matches(body)} & SHARED_CONTEXT_TITLES)
                 if shared:
                     conservative_groups.append({
                         "audience": audience,

@@ -49,6 +49,8 @@ Absent `content_language` means `zh-CN`. Supported values are exactly `zh-CN` an
 
 With a 2.5.1 commit that includes the first-scan change, you can use `analyze-candidates` to inventory files and `evidence-snapshot` to check a pinned source anchor once the configuration is ready. Neither read-only command requires a knowledge-source directory or writes an outline. If you use the published v2.4.1, create the configured knowledge-source directory first. The regular `check` still requires the directory and outline.
 
+In the unreleased candidate adapter 0.3, a quoted TypeScript/JavaScript/Vue path followed by another expression (including a continuation on the next line) is unresolved rather than an equal-literal bridge to Java. Escaped values and interpolated templates also remain unresolved. This is lexical discovery, not a full parser or proof of a call; inspect the pinned source for unresolved values. See the [adapter contract](adapter-contract.md).
+
 ## 2. Start the agent
 
 Copy this task and replace the paths:
