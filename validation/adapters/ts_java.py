@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from pathlib import PurePosixPath
 import re
@@ -16,6 +16,11 @@ MAX_BYTES = 1024 * 1024
 SOURCE_SUFFIXES = {".ts", ".tsx", ".vue", ".js", ".jsx", ".java"}
 TS_LITERAL = re.compile(r"\b(?:url|path)\s*:\s*(['\"`])([^'\"`\r\n]+)\1")
 TS_DYNAMIC = re.compile(r"\b(?:url|path)\s*:\s*(?!\s*['\"`])([^,}\r\n]+)")
+# ECMAScript WhiteSpace and LineTerminator characters, including those
+# permitted between a literal and its following delimiter on the same line.
+TS_WHITESPACE = re.compile(r"[ \t\r\n\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
+TS_COMMENT_END = re.compile(r"\*/")
+TS_LINE_END = re.compile(r"[\r\n\u2028\u2029]")
 JAVA_MAPPING = re.compile(
     r"@\s*(?:org\.springframework\.web\.bind\.annotation\.)?"
     r"(?:Get|Post|Put|Patch|Delete|Request)Mapping\b"
@@ -92,6 +97,43 @@ def java_candidates(role: str, path: str, text: str):
             yield candidate(role, path, line, "java_method", method[1], "candidate")
 
 
+class TsLiteralBoundaries:
+    """Find lexical suffix boundaries without repeatedly scanning comment text."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.comments = [match.start() for match in TS_COMMENT_END.finditer(text)]
+        self.lines = [match.start() for match in TS_LINE_END.finditer(text)]
+        self.cache: dict[int, bool] = {}
+
+    def complete(self, end: int) -> bool:
+        # A cast, addition, property access or another continuation is
+        # unresolved even when the first operand is a quoted string. Jump
+        # directly to comment ends; cache shared trivia suffixes so repeated
+        # lexical matches inside a long comment cannot trigger quadratic scans.
+        text = self.text
+        visited = []
+        while end not in self.cache:
+            visited.append(end)
+            if match := TS_WHITESPACE.match(text, end):
+                end = match.end()
+                continue
+            if text.startswith("//", end):
+                index = bisect_left(self.lines, end + 2)
+                end = self.lines[index] if index < len(self.lines) else len(text)
+                continue
+            if text.startswith("/*", end):
+                index = bisect_left(self.comments, end + 2)
+                if index < len(self.comments):
+                    end = self.comments[index] + 2
+                    continue
+            self.cache[end] = end == len(text) or text[end] in ",};"
+            break
+        result = self.cache[end]
+        self.cache.update((position, result) for position in visited)
+        return result
+
+
 def scan(repository_id: str, repository: dict, *, uniapp_manifest: str | None = None,
          scope: str | None = None) -> dict:
     repo, revision = repository["path"], repository["commit"]
@@ -142,12 +184,17 @@ def scan(repository_id: str, repository: dict, *, uniapp_manifest: str | None = 
         if path.endswith(".java"):
             results.extend(java_candidates(repository_id, path, "\n".join(lines)))
             continue
+        boundaries = TsLiteralBoundaries("\n".join(lines))
+        offset = 0
         for number, line in enumerate(lines, start=1):
             for match in TS_LITERAL.finditer(line):
                 dynamic_template = match[1] == "`" and "${" in match[2]
-                results.append(candidate(repository_id, path, number, "typescript_path", match[2], "unresolved" if dynamic_template else "candidate"))
+                static = (not dynamic_template and "\\" not in match[2]
+                          and boundaries.complete(offset + match.end()))
+                results.append(candidate(repository_id, path, number, "typescript_path", match[2], "candidate" if static else "unresolved"))
             for match in TS_DYNAMIC.finditer(line):
                 results.append(candidate(repository_id, path, number, "typescript_dynamic_path", match[1].strip(), "unresolved"))
+            offset += len(line) + 1
     if uniapp_manifest:
         uniapp_manifest, manifest_text = read_uniapp_manifest({**repository, "commit": commit}, uniapp_manifest)
         routes = parse_uniapp_pages(manifest_text, uniapp_manifest)

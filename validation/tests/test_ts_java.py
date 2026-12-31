@@ -152,6 +152,87 @@ class CandidateAdapterTests(unittest.TestCase):
             self.assertEqual([edge["to_candidate_id"] for edge in report["edges"]], [routes[0]["candidate_id"]])
             self.assertEqual((report["schema_version"], report["adapter"]["version"]), ("0.2", "0.3"))
 
+    def test_cli_typescript_quoted_prefix_is_not_a_literal_route_bridge(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "source"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            lines = [
+                "const fixed = {url: '/constant'};",
+                "const concat = {url: '/orders' + suffix};",
+                "const multiline = {",
+                "  url: '/items'",
+                "    + suffix",
+                "};",
+                "const cast = {url: '/resolve' as string};",
+                "const method = {url: '/replace'.replace('replace', 'other')};",
+                "const branch = {url: '/switch' ? first : second};",
+                r"const escaped = {url: '/e\u0073cape'};",
+                "const valid = {",
+                "  url: '/valid'",
+                "};",
+                "const comment = {",
+                "  url: '/commented' /* comment */",
+                "};",
+                "const template = {url: `/lookup/${id}`};",
+                "const afterComment = {",
+                "  url: '/after-comment' // note",
+                "    + suffix",
+                "};",
+                "const fixedTemplate = {url: `/static-template`, method: 'GET'};",
+                "const nbsp = {url: '/nbsp'\u00a0};",
+                "const lineSeparator = {url: '/line-separator'\u2028};",
+                "const commentSeparator = {url: '/comment-separator' // note\u2028};",
+                "const ideographicSpace = {url: '/ideographic-space'\u3000};",
+                "const unicodeAddition = {url: '/unicode-addition'\u2028 + suffix};",
+                "const commentChain = {url: '/comment-chain' /* opener in comment: /* text */ /* second */};",
+                "const afterChain = {url: '/after-chain' /* first */ /* second */ + suffix};",
+            ]
+            (repo / "api.ts").write_text("\n".join(lines), encoding="utf-8")
+            names = ("constant", "orders", "items", "resolve", "replace", "switch",
+                     "valid", "commented", "after-comment", "static-template",
+                     "nbsp", "line-separator", "comment-separator", "ideographic-space", "unicode-addition",
+                     "comment-chain", "after-chain")
+            (repo / "Demo.java").write_text("\n".join(f'@GetMapping("/{name}")' for name in names), encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture",
+                            "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], check=True)
+            commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            project = root / "knowledge"
+            project.mkdir()
+            settings = {"path": str(repo), "commit": commit}
+            (project / "知识库配置.json").write_text(json.dumps({
+                "standard_version": "c2kb-file/1", "knowledge_source_root": "知识源",
+                "repositories": {"source": settings},
+            }), encoding="utf-8")
+            script = Path(__file__).resolve().parents[1] / "knowledge.py"
+            command = [sys.executable, "-B", str(script), "analyze-candidates", "--project-root",
+                       str(project), "--repository-id", "source"]
+            # Uncommitted modifications must never alter this fixed-revision scan.
+            (repo / "api.ts").write_text("const dirty = {url: '/dirty'};", encoding="utf-8")
+            static_lines = {1, 12, 15, 22, 23, 24, 25, 26, 28}
+            unresolved_lines = {2, 4, 7, 8, 9, 10, 17, 19, 27, 29}
+            for schema in ("0.1", "0.2"):
+                with self.subTest(schema=schema):
+                    result = subprocess.run(command + ["--candidate-schema", schema],
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    report = json.loads(result.stdout)
+                    ts = [item for item in report["candidates"] if item["kind"] == "typescript_path"]
+                    self.assertEqual(len(ts), len(static_lines) + len(unresolved_lines))
+                    self.assertEqual({item["line"] for item in ts if item["status"] == "candidate"}, static_lines)
+                    self.assertEqual({item["line"] for item in ts if item["status"] == "unresolved"}, unresolved_lines)
+                    self.assertTrue(all(item["anchor"] == f"source:api.ts:{item['line']}" for item in ts))
+                    if schema == "0.2":
+                        by_id = {item["candidate_id"]: item for item in report["candidates"]}
+                        self.assertCountEqual([
+                            (by_id[edge["from_candidate_id"]]["expression"],
+                             by_id[edge["to_candidate_id"]]["expression"])
+                            for edge in report["edges"]
+                        ], [(value, value) for value in ("/constant", "/valid", "/commented", "/static-template",
+                                                           "/nbsp", "/line-separator", "/comment-separator", "/ideographic-space", "/comment-chain")])
+
     def test_legacy_scanner_counts_skipped_sources_without_reading_large_or_linked_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
